@@ -127,12 +127,32 @@ export function createAllDoneNotifyController(orca, options = {}) {
     }
   }
 
+  function isChatSurfaceTarget(target) {
+    if (!target || typeof target !== 'object') {
+      return false
+    }
+    if (target.surfaceKind === 'chat') {
+      return true
+    }
+    if (typeof target.paneKey === 'string') {
+      return (
+        target.paneKey.startsWith('structured-agent-session-') ||
+        target.paneKey.startsWith('chat:')
+      )
+    }
+    return false
+  }
+
   async function resolveTerminalIdForFocus(target) {
     if (target.terminalId) {
       return target.terminalId
     }
+    // Never look up a terminal tab for a Native Chat session; fuzzy title lookup would jump to an unrelated terminal tab.
+    if (isChatSurfaceTarget(target)) {
+      return null
+    }
     const workspaceId = target.workspaceId
-    if (!workspaceId) {
+    if (!workspaceId || (!target.sessionId && !target.paneKey)) {
       return null
     }
     if (orca.host?.has?.('agents.list')) {
@@ -143,33 +163,14 @@ export function createAllDoneNotifyController(orca, options = {}) {
             (a) =>
               a?.terminalId &&
               ((target.sessionId && a.sessionId === target.sessionId) ||
-                (target.paneKey && a.paneKey === target.paneKey) ||
-                (target.title && a.title === target.title))
+                (target.paneKey && a.paneKey === target.paneKey))
           )
           if (matched?.terminalId) {
             return matched.terminalId
           }
         }
       } catch {
-        // Ignore and try terminal.list fallback.
-      }
-    }
-    if (target.title && orca.host?.has?.('terminal.list')) {
-      try {
-        const res = await orca.host.call('terminal.list', { workspaceId })
-        if (res && Array.isArray(res.terminals)) {
-          const matched = res.terminals.find(
-            (t) =>
-              t?.id &&
-              (t.title === target.title ||
-                (typeof t.title === 'string' && t.title.includes(target.title)))
-          )
-          if (matched?.id) {
-            return matched.id
-          }
-        }
-      } catch {
-        // Ignore if terminal.list is unsupported.
+        // Fall back to workspace.open when agents.list is unavailable.
       }
     }
     return null
@@ -433,6 +434,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
     sessionId = null,
     paneKey = null,
     paneTitle = null,
+    surfaceKind = null,
     groupId = null,
     title,
     subtitle,
@@ -448,7 +450,8 @@ export function createAllDoneNotifyController(orca, options = {}) {
             terminalId: terminalId ?? null,
             sessionId: sessionId ?? null,
             paneKey: paneKey ?? null,
-            title: paneTitle ?? null
+            title: paneTitle ?? null,
+            surfaceKind: surfaceKind ?? null
           }
         : null
     if (config.paused) {
@@ -596,6 +599,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
       sessionId: primarySessionId,
       paneKey: primaryPaneKey,
       paneTitle: rich?.title ?? batch.tabLabel ?? null,
+      surfaceKind: rich?.kind ?? (primaryTerminalId ? 'terminal' : null),
       groupId: targetKey,
       title: content.title,
       subtitle: content.subtitle,

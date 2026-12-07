@@ -1414,5 +1414,21 @@ test('focusTarget resolves missing terminalId via agents.list and notifier embed
     { method: 'terminal.focus', params: { terminalId: 'term-resolved-88' } }
   ])
 
+  // Native chat session must NEVER fuzzy-match an unrelated terminal tab in the same worktree.
+  const chatRes = await controller.focusTarget({
+    workspaceId: 'ws-alpha',
+    terminalId: null,
+    sessionId: 'sess-chat-99',
+    paneKey: 'structured-agent-session-chat99:leaf1',
+    title: 'Claude TUI',
+    surfaceKind: 'chat'
+  })
+  assert.equal(chatRes.focused, true)
+  assert.equal(chatRes.via, 'workspace.open')
+  assert.deepEqual(harness.focusCalls[1], {
+    method: 'workspace.open',
+    params: { workspaceId: 'ws-alpha' }
+  })
+
   controller.dispose()
 })
