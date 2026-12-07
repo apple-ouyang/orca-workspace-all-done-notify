@@ -726,6 +726,55 @@ export function createWorkspaceCompletionTracker(options = {}) {
     return canonical
   }
 
+  function peekAllDoneBatch(targetKey, config, optionsForConsume = {}) {
+    const verifiedBusy = optionsForConsume.verifiedBusy === true
+    const parsedTab = parseTabTargetKey(targetKey)
+    if (parsedTab) {
+      const ws = workspaces.get(parsedTab.workspaceId)
+      if (!ws) {
+        return null
+      }
+      const tabBatch = ws.tabBatches.get(parsedTab.tabGroupId)
+      if (
+        !tabBatch ||
+        !tabBatch.active ||
+        verifiedBusy ||
+        hasActivePanesInTab(ws, parsedTab.tabGroupId)
+      ) {
+        return null
+      }
+      return {
+        targetKey,
+        workspaceId: ws.id,
+        panes: [...tabBatch.panes.values()],
+        suppressed: config.suppressWhenFocused && isWorkspaceFocused(ws.id)
+      }
+    }
+
+    if (targetKey === '__global__') {
+      if (!globalBatchActive || verifiedBusy || hasAnyActiveWorkspace()) {
+        return null
+      }
+      return {
+        targetKey,
+        workspaceId: null,
+        panes: [...globalBatchPanes.values()],
+        suppressed: false
+      }
+    }
+
+    const ws = workspaces.get(targetKey)
+    if (!ws || !ws.batchActive || verifiedBusy || hasActivePanes(ws)) {
+      return null
+    }
+    return {
+      targetKey,
+      workspaceId: ws.id,
+      panes: [...ws.batchPanes.values()],
+      suppressed: config.suppressWhenFocused && isWorkspaceFocused(targetKey)
+    }
+  }
+
   function consumeAllDoneBatch(targetKey, config, optionsForConsume = {}) {
     const isZh = optionsForConsume.isZh === true
     const verifiedBusy = optionsForConsume.verifiedBusy === true
@@ -958,6 +1007,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
     reconcileWorkspaceAgents,
     observeAgentStatus,
     removeWorkspace,
+    peekAllDoneBatch,
     consumeAllDoneBatch,
     recordHistory,
     clearHistory,

@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "workspace-all-done-notify",
   "name": "Workspace All-Done Notify",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Batch agent completion notifications per tab (default), per workspace, or globally — filtering out AI-spawned/Bot windows while still alerting when any agent is blocked, with reply summary and click-to-focus routing.",
   "author": {
     "name": "apple-ouyang",

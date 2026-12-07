@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAllDoneNotifyController } from './index.mjs'
-import { createDesktopNotifier } from './notifier.mjs'
+import { buildCliFocusFallbackCommand, createDesktopNotifier } from './notifier.mjs'
 import {
   applyRichSummaryToNotification,
   cleanSummaryText,
@@ -952,7 +952,8 @@ test('controller attaches rich assistant summary and routes focusTarget to termi
   assert.equal(sent[0].title, 'Auth refactor · my-app / feature-auth')
   assert.equal(sent[0].subtitle, 'Claude Code finished')
   assert.equal(sent[0].body, 'Refactored auth middleware and verified 14 tests.')
-  assert.deepEqual(sent[0].focusTarget, { workspaceId: 'ws-alpha', terminalId: 'term-7' })
+  assert.equal(sent[0].focusTarget.workspaceId, 'ws-alpha')
+  assert.equal(sent[0].focusTarget.terminalId, 'term-7')
 
   await controller.focusTarget({ workspaceId: 'ws-alpha', terminalId: 'term-7' })
   await controller.focusTarget({ workspaceId: 'ws-alpha', terminalId: null })
@@ -1228,6 +1229,179 @@ test('manualOnly (default) silences AI/Bot completion notifications while still 
   await timers.flushAll()
   assert.equal(harness.notifications.length, 3)
   assert.equal(harness.notifications[2].title, 'Dispatched worker · demo-repo / auto-wt')
+
+  controller.dispose()
+})
+
+test('holds parent tab notification while orchestrated child or grandchild workers in any worktree are still running, then notifies when all finish', async () => {
+  const timers = createManualTimers()
+  let child1State = 'working'
+  let grandchildState = 'working'
+
+  const makePsPayload = () => ({
+    ok: true,
+    result: {
+      worktrees: [
+        {
+          worktreeId: 'repo1::/tmp/demo/main',
+          repo: 'demo-repo',
+          branch: 'refs/heads/main',
+          agents: [
+            {
+              paneKey: 'parent-pane:leaf0',
+              orcaSessionId: 'sess-parent',
+              agentType: 'antigravity',
+              conversationName: 'Coordinator Tab',
+              state: 'done',
+              parentPaneKey: null,
+              taskTitle: null,
+              lastAssistantMessage: 'Waiting for workers to report back.',
+              updatedAt: 5000
+            }
+          ]
+        },
+        {
+          worktreeId: 'repo2::/tmp/demo/worker-wt',
+          repo: 'worker-repo',
+          branch: 'refs/heads/batch-1',
+          cliCreated: true,
+          agents: [
+            {
+              paneKey: 'child-pane-1:leaf1',
+              orcaSessionId: 'sess-c1',
+              agentType: 'codex',
+              displayName: 'Worker 1',
+              state: child1State,
+              parentPaneKey: 'parent-pane:leaf0',
+              taskTitle: 'Worker 1',
+              updatedAt: 5100
+            },
+            {
+              paneKey: 'grandchild-pane-2:leaf2',
+              orcaSessionId: 'sess-gc2',
+              agentType: 'antigravity',
+              displayName: 'Grandchild Worker 2',
+              state: grandchildState,
+              parentPaneKey: 'child-pane-1:leaf1',
+              taskTitle: 'Grandchild Worker 2',
+              updatedAt: 5200
+            }
+          ]
+        }
+      ]
+    }
+  })
+
+  const harness = createFakeOrca({
+    settings: { scope: 'tab', suppressWhenFocused: false, manualOnly: true }
+  })
+  const controller = createAllDoneNotifyController(harness.orca, {
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: (args) =>
+      fetchRichAgentContext({
+        ...args,
+        orcaCliPath: 'orca',
+        execFile: async () => ({ stdout: JSON.stringify(makePsPayload()) })
+      })
+  })
+  await controller.refresh()
+
+  // Coordinator starts working and then ends its own turn ("waiting for wakeup") while 2 descendant workers still run.
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'parent-pane:leaf0',
+    sessionId: 'sess-parent',
+    title: 'Coordinator Tab',
+    state: 'working',
+    receivedAt: 1000
+  })
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'parent-pane:leaf0',
+    sessionId: 'sess-parent',
+    title: 'Coordinator Tab',
+    state: 'done',
+    receivedAt: 2000
+  })
+  await timers.flushAll()
+  // MUST NOT notify while child-pane-1 and grandchild-pane-2 are working!
+  assert.equal(harness.notifications.length, 0)
+
+  // First child finishes, but grandchild is still working -> still MUST NOT notify!
+  child1State = 'done'
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-beta',
+    workspaceListId: 'ws-beta',
+    paneKey: 'child-pane-1:leaf1',
+    sessionId: 'sess-c1',
+    state: 'done',
+    receivedAt: 3000
+  })
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 0)
+
+  // Grandchild finishes -> parent target re-schedules and notifies once all descendants settled!
+  grandchildState = 'done'
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-beta',
+    workspaceListId: 'ws-beta',
+    paneKey: 'grandchild-pane-2:leaf2',
+    sessionId: 'sess-gc2',
+    state: 'done',
+    receivedAt: 4000
+  })
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 1)
+  assert.equal(harness.notifications[0].title, 'Coordinator Tab · demo-repo / main')
+
+  controller.dispose()
+})
+
+test('focusTarget resolves missing terminalId via agents.list and notifier embeds stateless CLI fallback', async () => {
+  const cliCmdTerm = buildCliFocusFallbackCommand(
+    { terminalId: 'term-55', workspaceId: 'ws-alpha' },
+    '/usr/local/bin/orca'
+  )
+  assert.match(cliCmdTerm, /terminal switch --terminal 'term-55'/)
+
+  const cliCmdWt = buildCliFocusFallbackCommand(
+    { terminalId: null, worktreeId: 'repo1::/tmp/demo/main', workspaceId: 'ws-alpha' },
+    '/usr/local/bin/orca'
+  )
+  assert.match(cliCmdWt, /worktree activate --worktree 'id:repo1::\/tmp\/demo\/main'/)
+
+  const cliCmdFolder = buildCliFocusFallbackCommand(
+    { terminalId: null, workspaceId: 'folder:abc' },
+    '/usr/local/bin/orca'
+  )
+  assert.equal(cliCmdFolder, null)
+
+  const harness = createFakeOrca({
+    agentsByWorkspace: {
+      'ws-alpha': [
+        { terminalId: 'term-resolved-88', sessionId: 'sess-88', title: 'Claude TUI', state: 'done' }
+      ]
+    }
+  })
+  const controller = createAllDoneNotifyController(harness.orca, {
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
+  })
+  const res = await controller.focusTarget({
+    workspaceId: 'ws-alpha',
+    terminalId: null,
+    sessionId: 'sess-88',
+    title: 'Claude TUI'
+  })
+  assert.equal(res.focused, true)
+  assert.equal(res.via, 'terminal.focus')
+  assert.deepEqual(harness.focusCalls, [
+    { method: 'terminal.focus', params: { terminalId: 'term-resolved-88' } }
+  ])
 
   controller.dispose()
 })

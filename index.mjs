@@ -87,17 +87,103 @@ export function createAllDoneNotifyController(orca, options = {}) {
   let config = normalizeConfig()
   let hostLocale = typeof options.hostLocale === 'string' ? options.hostLocale : ''
   const pendingTimers = new Map()
+  const heldTargetChildren = new Map()
+  const childToHeldTargets = new Map()
   let reconcileTimer = null
   let disposed = false
+
+  function clearHeldTarget(targetKey) {
+    const children = heldTargetChildren.get(targetKey)
+    if (!children) {
+      return
+    }
+    for (const childKey of children) {
+      const parents = childToHeldTargets.get(childKey)
+      if (parents) {
+        parents.delete(targetKey)
+        if (parents.size === 0) {
+          childToHeldTargets.delete(childKey)
+        }
+      }
+    }
+    heldTargetChildren.delete(targetKey)
+  }
+
+  function holdTargetForChildren(targetKey, childPaneKeys = []) {
+    clearHeldTarget(targetKey)
+    const keySet = new Set(
+      Array.isArray(childPaneKeys)
+        ? childPaneKeys.filter((k) => typeof k === 'string' && k.trim().length > 0)
+        : []
+    )
+    heldTargetChildren.set(targetKey, keySet)
+    for (const childKey of keySet) {
+      let parents = childToHeldTargets.get(childKey)
+      if (!parents) {
+        parents = new Set()
+        childToHeldTargets.set(childKey, parents)
+      }
+      parents.add(targetKey)
+    }
+  }
+
+  async function resolveTerminalIdForFocus(target) {
+    if (target.terminalId) {
+      return target.terminalId
+    }
+    const workspaceId = target.workspaceId
+    if (!workspaceId) {
+      return null
+    }
+    if (orca.host?.has?.('agents.list')) {
+      try {
+        const res = await orca.host.call('agents.list', { workspaceId })
+        if (res && Array.isArray(res.agents)) {
+          const matched = res.agents.find(
+            (a) =>
+              a?.terminalId &&
+              ((target.sessionId && a.sessionId === target.sessionId) ||
+                (target.paneKey && a.paneKey === target.paneKey) ||
+                (target.title && a.title === target.title))
+          )
+          if (matched?.terminalId) {
+            return matched.terminalId
+          }
+        }
+      } catch {
+        // Ignore and try terminal.list fallback.
+      }
+    }
+    if (target.title && orca.host?.has?.('terminal.list')) {
+      try {
+        const res = await orca.host.call('terminal.list', { workspaceId })
+        if (res && Array.isArray(res.terminals)) {
+          const matched = res.terminals.find(
+            (t) =>
+              t?.id &&
+              (t.title === target.title ||
+                (typeof t.title === 'string' && t.title.includes(target.title)))
+          )
+          if (matched?.id) {
+            return matched.id
+          }
+        }
+      } catch {
+        // Ignore if terminal.list is unsupported.
+      }
+    }
+    return null
+  }
 
   async function focusTarget(target) {
     if (!target || typeof target !== 'object') {
       return { focused: false }
     }
     await notifier.activateOrcaApp()
-    if (target.terminalId && orca.host?.has?.('terminal.focus')) {
+    const resolvedTerminalId = await resolveTerminalIdForFocus(target)
+    if (resolvedTerminalId && orca.host?.has?.('terminal.focus')) {
       try {
-        const res = await orca.host.call('terminal.focus', { terminalId: target.terminalId })
+        const res = await orca.host.call('terminal.focus', { terminalId: resolvedTerminalId })
         if (res?.focused) {
           return { focused: true, via: 'terminal.focus' }
         }
@@ -112,7 +198,27 @@ export function createAllDoneNotifyController(orca, options = {}) {
           return { focused: true, via: 'workspace.open' }
         }
       } catch {
-        // Ignore if workspace cannot be opened.
+        // Retry with canonical workspace.list id if target.workspaceId was a raw worktree id.
+        if (orca.host?.has?.('workspace.list')) {
+          try {
+            const listed = await orca.host.call('workspace.list')
+            const ws = listed?.workspaces?.find(
+              (item) =>
+                item?.id === target.workspaceId ||
+                (target.worktreeId &&
+                  (item?.id === target.worktreeId ||
+                    (item?.path && target.worktreeId.endsWith(`::${item.path}`))))
+            )
+            if (ws?.id && ws.id !== target.workspaceId) {
+              const retry = await orca.host.call('workspace.open', { workspaceId: ws.id })
+              if (retry?.opened) {
+                return { focused: true, via: 'workspace.open' }
+              }
+            }
+          } catch {
+            // Ignore retry failures.
+          }
+        }
       }
     }
     return { focused: false }
@@ -321,8 +427,12 @@ export function createAllDoneNotifyController(orca, options = {}) {
   async function deliverNotification({
     kind,
     workspaceId,
+    worktreeId = null,
     workspaceName,
     terminalId = null,
+    sessionId = null,
+    paneKey = null,
+    paneTitle = null,
     groupId = null,
     title,
     subtitle,
@@ -331,7 +441,16 @@ export function createAllDoneNotifyController(orca, options = {}) {
     suppressStatus = 'suppressed-focused'
   }) {
     const focusInfo =
-      workspaceId || terminalId ? { workspaceId: workspaceId ?? null, terminalId: terminalId ?? null } : null
+      workspaceId || worktreeId || terminalId
+        ? {
+            workspaceId: workspaceId ?? null,
+            worktreeId: worktreeId ?? null,
+            terminalId: terminalId ?? null,
+            sessionId: sessionId ?? null,
+            paneKey: paneKey ?? null,
+            title: paneTitle ?? null
+          }
+        : null
     if (config.paused) {
       tracker.recordHistory({
         kind,
@@ -405,25 +524,43 @@ export function createAllDoneNotifyController(orca, options = {}) {
       return
     }
     const idleVerified = await verifyHostIdle(targetKey)
-    const batch = tracker.consumeAllDoneBatch(targetKey, config, {
-      isZh: isZh(),
+    const peeked = tracker.peekAllDoneBatch(targetKey, config, {
       verifiedBusy: !idleVerified
     })
-    if (!batch) {
+    if (!peeked) {
+      clearHeldTarget(targetKey)
       await pushUiState()
       return
     }
     let rich = null
-    if (!config.paused && !batch.suppressed) {
+    if (!config.paused) {
       try {
         rich = await fetchRichContextFn({
-          panes: batch.panes,
-          workspaceId: batch.workspaceId,
+          panes: peeked.panes,
+          workspaceId: peeked.workspaceId,
           orca
         })
       } catch {
         rich = null
       }
+    }
+    // Hold parent completion notifications while any orchestrated child/descendant worker is still running.
+    if (rich && rich.activeChildCount > 0) {
+      holdTargetForChildren(targetKey, rich.activeChildPaneKeys)
+      orca.log?.(
+        `[workspace-all-done-notify] holding ${targetKey}: ${rich.activeChildCount} child agent(s) still active`
+      )
+      await pushUiState()
+      return
+    }
+    clearHeldTarget(targetKey)
+    const batch = tracker.consumeAllDoneBatch(targetKey, config, {
+      isZh: isZh(),
+      verifiedBusy: false
+    })
+    if (!batch) {
+      await pushUiState()
+      return
     }
     const allDispatchedLocally =
       Array.isArray(batch.panes) &&
@@ -443,11 +580,18 @@ export function createAllDoneNotifyController(orca, options = {}) {
     })
     const primaryTerminalId =
       rich?.terminalId ?? batch.panes?.find((pane) => pane.terminalId)?.terminalId ?? null
+    const primarySessionId =
+      rich?.orcaSessionId ?? batch.panes?.find((pane) => pane.sessionId)?.sessionId ?? null
+    const primaryPaneKey = rich?.paneKey ?? batch.panes?.[0]?.paneKey ?? null
     await deliverNotification({
       kind: 'all-done',
       workspaceId: batch.workspaceId,
+      worktreeId: rich?.worktreeId ?? null,
       workspaceName: batch.workspaceName,
       terminalId: primaryTerminalId,
+      sessionId: primarySessionId,
+      paneKey: primaryPaneKey,
+      paneTitle: rich?.title ?? batch.tabLabel ?? null,
       groupId: targetKey,
       title: content.title,
       subtitle: content.subtitle,
@@ -485,6 +629,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
     const targetKey = effect.targetKey ?? effect.workspaceId
     if (effect.action === 'cancel-pending') {
       cancelPending(targetKey)
+      clearHeldTarget(targetKey)
       await pushUiState()
       return
     }
@@ -492,6 +637,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
       cancelPending(targetKey)
       cancelPending(effect.workspaceId)
       cancelPending('__global__')
+      clearHeldTarget(targetKey)
       const msg = formatAttentionMessage({
         workspaceName: effect.workspaceName,
         paneTitle: effect.paneTitle,
@@ -503,12 +649,23 @@ export function createAllDoneNotifyController(orca, options = {}) {
         workspaceId: effect.workspaceId,
         workspaceName: effect.workspaceName,
         terminalId: effect.terminalId ?? null,
+        sessionId: effect.sessionId ?? null,
+        paneKey: effect.paneKey ?? null,
+        paneTitle: effect.paneTitle ?? null,
         groupId: `${targetKey}:attention`,
         title: msg.title,
         body: msg.body,
         suppressed: false
       })
       return
+    }
+    if (payload?.state === 'done' && typeof payload.paneKey === 'string') {
+      const waitingParents = childToHeldTargets.get(payload.paneKey)
+      if (waitingParents && waitingParents.size > 0) {
+        for (const parentTargetKey of [...waitingParents]) {
+          scheduleAllDone(parentTargetKey)
+        }
+      }
     }
     if (effect.action === 'schedule-all-done') {
       scheduleAllDone(targetKey)
@@ -533,9 +690,15 @@ export function createAllDoneNotifyController(orca, options = {}) {
     const removedId = tracker.removeWorkspace(payload)
     if (removedId) {
       cancelPending(removedId)
+      clearHeldTarget(removedId)
       for (const key of [...pendingTimers.keys()]) {
         if (key.startsWith(`tabtarget::${removedId}::`)) {
           cancelPending(key)
+        }
+      }
+      for (const key of [...heldTargetChildren.keys()]) {
+        if (key.startsWith(`tabtarget::${removedId}::`)) {
+          clearHeldTarget(key)
         }
       }
     }
@@ -601,7 +764,16 @@ export function createAllDoneNotifyController(orca, options = {}) {
       clearIntervalFn(reconcileTimer)
     }
     reconcileTimer = setIntervalFn(() => {
-      void syncCatalogAndAgents().then(() => pushUiState()).catch(() => {})
+      void syncCatalogAndAgents()
+        .then(() => {
+          for (const heldKey of [...heldTargetChildren.keys()]) {
+            if (!pendingTimers.has(heldKey)) {
+              scheduleAllDone(heldKey)
+            }
+          }
+          return pushUiState()
+        })
+        .catch(() => {})
     }, RECONCILE_INTERVAL_MS)
     if (reconcileTimer && typeof reconcileTimer.unref === 'function') {
       reconcileTimer.unref()
@@ -622,6 +794,8 @@ export function createAllDoneNotifyController(orca, options = {}) {
   function dispose() {
     disposed = true
     cancelAllPending()
+    heldTargetChildren.clear()
+    childToHeldTargets.clear()
     notifier.dispose()
     if (reconcileTimer !== null) {
       clearIntervalFn(reconcileTimer)

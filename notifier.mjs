@@ -3,10 +3,34 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import http from 'node:http'
 import { promisify } from 'node:util'
+import { resolveOrcaCliPath } from './summary.mjs'
 
 const execFileAsync = promisify(execFileCallback)
 const ORCA_MACOS_BUNDLE_ID = 'com.stablyai.orca'
 const MAX_STORED_TOKENS = 100
+
+function shellQuote(value) {
+  return `'${String(value ?? '').replace(/'/g, `'\\''`)}'`
+}
+
+export function buildCliFocusFallbackCommand(focusTarget, orcaCliPath) {
+  if (!focusTarget || typeof focusTarget !== 'object' || !orcaCliPath) {
+    return null
+  }
+  const cli = shellQuote(orcaCliPath)
+  if (typeof focusTarget.terminalId === 'string' && focusTarget.terminalId.trim()) {
+    return `${cli} terminal switch --terminal ${shellQuote(focusTarget.terminalId.trim())} >/dev/null 2>&1`
+  }
+  const rawWorktree =
+    (typeof focusTarget.worktreeId === 'string' && focusTarget.worktreeId.trim()) ||
+    (typeof focusTarget.workspaceId === 'string' && focusTarget.workspaceId.trim()) ||
+    ''
+  if (!rawWorktree || rawWorktree.startsWith('folder:')) {
+    return null
+  }
+  const selector = rawWorktree.startsWith('identity:') ? rawWorktree : `id:${rawWorktree}`
+  return `${cli} worktree activate --worktree ${shellQuote(selector)} >/dev/null 2>&1`
+}
 
 export function resolveTerminalNotifierPath(options = {}) {
   const platform = options.platform ?? process.platform
@@ -35,6 +59,10 @@ export function createDesktopNotifier(options = {}) {
     options.terminalNotifierPath !== undefined
       ? options.terminalNotifierPath
       : resolveTerminalNotifierPath({ platform, existsSync: options.existsSync })
+  const orcaCliPath =
+    options.orcaCliPath !== undefined
+      ? options.orcaCliPath
+      : resolveOrcaCliPath({ existsSync: options.existsSync })
 
   const targetsByToken = new Map()
   let server = null
@@ -137,11 +165,25 @@ export function createDesktopNotifier(options = {}) {
         if (port !== null && focusTarget) {
           const token = rememberFocusTarget(focusTarget)
           const callbackUrl = `http://127.0.0.1:${port}/focus/${token}`
-          // Clicking triggers the local callback (which focuses the exact tab/workspace) and brings Orca forward.
+          const cliFallback = buildCliFocusFallbackCommand(focusTarget, orcaCliPath)
+          // Try live worker callback first; fall back to stateless Orca CLI if the worker restarted.
+          const focusStep = cliFallback
+            ? `(/usr/bin/curl -fsS -m 2 -X POST ${shellQuote(callbackUrl)} >/dev/null 2>&1 || ${cliFallback})`
+            : `/usr/bin/curl -fsS -m 2 -X POST ${shellQuote(callbackUrl)} >/dev/null 2>&1`
           args.push(
             '-execute',
-            `/usr/bin/curl -fsS -m 2 -X POST '${callbackUrl}' >/dev/null 2>&1; /usr/bin/open -b '${ORCA_MACOS_BUNDLE_ID}' >/dev/null 2>&1`
+            `${focusStep}; /usr/bin/open -b ${shellQuote(ORCA_MACOS_BUNDLE_ID)} >/dev/null 2>&1`
           )
+        } else if (focusTarget) {
+          const cliFallback = buildCliFocusFallbackCommand(focusTarget, orcaCliPath)
+          if (cliFallback) {
+            args.push(
+              '-execute',
+              `${cliFallback}; /usr/bin/open -b ${shellQuote(ORCA_MACOS_BUNDLE_ID)} >/dev/null 2>&1`
+            )
+          } else {
+            args.push('-activate', ORCA_MACOS_BUNDLE_ID)
+          }
         } else {
           args.push('-activate', ORCA_MACOS_BUNDLE_ID)
         }

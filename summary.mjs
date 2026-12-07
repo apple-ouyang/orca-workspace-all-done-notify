@@ -195,6 +195,85 @@ function classifyAgentAutoReason(agentRow, worktreeReason = null) {
   return worktreeReason
 }
 
+const ACTIVE_CHILD_STATES = new Set(['working', 'running', 'blocked', 'waiting', 'in_progress'])
+
+function isActiveChildState(state) {
+  return typeof state === 'string' && ACTIVE_CHILD_STATES.has(state.toLowerCase())
+}
+
+function collectActiveDescendantWorkers(seedPaneKeys, matchedRows, allAgentRows) {
+  const childrenByParent = new Map()
+  for (const row of allAgentRows) {
+    if (!row || typeof row.parentPaneKey !== 'string' || !row.parentPaneKey.trim()) {
+      continue
+    }
+    const parentKey = row.parentPaneKey.trim()
+    let list = childrenByParent.get(parentKey)
+    if (!list) {
+      list = []
+      childrenByParent.set(parentKey, list)
+    }
+    list.push(row)
+  }
+
+  const queue = []
+  const visited = new Set()
+  for (const pk of seedPaneKeys) {
+    if (typeof pk === 'string' && pk.trim() && !visited.has(pk.trim())) {
+      visited.add(pk.trim())
+      queue.push(pk.trim())
+    }
+  }
+
+  const activeChildPaneKeys = []
+  const activeChildTitles = []
+  let activeInProcessCount = 0
+
+  for (const row of matchedRows) {
+    if (Array.isArray(row?.children)) {
+      for (const child of row.children) {
+        if (child && typeof child === 'object' && isActiveChildState(child.state ?? child.status)) {
+          activeInProcessCount += 1
+          const title = child.title || child.name || child.agent || child.role
+          if (typeof title === 'string' && title.trim()) {
+            activeChildTitles.push(title.trim())
+          }
+        }
+      }
+    }
+  }
+
+  while (queue.length > 0) {
+    const currentKey = queue.shift()
+    const kids = childrenByParent.get(currentKey)
+    if (!kids) {
+      continue
+    }
+    for (const child of kids) {
+      const childKey = typeof child.paneKey === 'string' ? child.paneKey.trim() : ''
+      if (isActiveChildState(child.state)) {
+        if (childKey && !activeChildPaneKeys.includes(childKey)) {
+          activeChildPaneKeys.push(childKey)
+        }
+        const label = child.title || child.taskTitle || child.agent || childKey
+        if (label) {
+          activeChildTitles.push(String(label))
+        }
+      }
+      if (childKey && !visited.has(childKey)) {
+        visited.add(childKey)
+        queue.push(childKey)
+      }
+    }
+  }
+
+  return {
+    activeChildCount: activeChildPaneKeys.length + activeInProcessCount,
+    activeChildPaneKeys,
+    activeChildTitles
+  }
+}
+
 function normalizeWorktreePsRows(parsed) {
   const worktrees = parsed?.result?.worktrees ?? parsed?.worktrees
   if (!Array.isArray(worktrees)) {
@@ -237,6 +316,8 @@ function normalizeWorktreePsRows(parsed) {
         terminalId: agent.terminalId ?? null,
         agent: agent.agentType ?? agent.agent ?? null,
         kind: agent.kind ?? (agent.terminalId ? 'terminal' : 'chat'),
+        state: agent.state ?? null,
+        children: Array.isArray(agent.children) ? agent.children : [],
         title: agent.displayName || agent.conversationName || agent.title || null,
         lastAssistantMessage: agent.lastAssistantMessage ?? null,
         updatedAt: agent.updatedAt ?? 0,
@@ -387,6 +468,23 @@ export async function fetchRichAgentContext({
     }
   }
 
+  const seedPaneKeys = new Set()
+  for (const pane of paneList) {
+    if (pane?.paneKey) {
+      seedPaneKeys.add(pane.paneKey)
+    }
+  }
+  for (const entry of matched) {
+    if (entry.row?.paneKey) {
+      seedPaneKeys.add(entry.row.paneKey)
+    }
+  }
+  const descendants = collectActiveDescendantWorkers(
+    seedPaneKeys,
+    matched.map((entry) => entry.row),
+    agentRows
+  )
+
   const repo = primary?.row?.repo ?? worktreeInfo?.repo ?? null
   const workspace = primary?.row?.workspace ?? worktreeInfo?.workspace ?? null
   const workspaceContext =
@@ -402,9 +500,13 @@ export async function fetchRichAgentContext({
     terminalId: primaryTerminalId,
     orcaSessionId: primarySessionId,
     paneKey: primary?.row?.paneKey ?? paneList[0]?.paneKey ?? null,
+    worktreeId: primary?.row?.worktreeId ?? worktreeInfo?.worktreeId ?? null,
     workspaceContext,
     isAiSpawned: allNonManual,
-    aiSpawnReason: nonManualReason
+    aiSpawnReason: nonManualReason,
+    activeChildCount: descendants.activeChildCount,
+    activeChildPaneKeys: descendants.activeChildPaneKeys,
+    activeChildTitles: descendants.activeChildTitles
   }
 }
 
