@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAllDoneNotifyController } from './index.mjs'
-import { buildCliFocusFallbackCommand, createDesktopNotifier } from './notifier.mjs'
+import {
+  buildCliFocusFallbackCommand,
+  createDesktopNotifier,
+  sanitizeTerminalNotifierText
+} from './notifier.mjs'
 import {
   applyRichSummaryToNotification,
   cleanSummaryText,
@@ -875,6 +879,13 @@ test('clickable macOS notifier invokes local callback to focus exact terminal ta
     const executeIdx = execCalls[0].args.indexOf('-execute')
     assert.ok(executeIdx >= 0)
     const executeCmd = execCalls[0].args[executeIdx + 1]
+    assert.ok(
+      !/^[(\[{<-]/.test(executeCmd),
+      `-execute must not start with NSUserDefaults plist delimiter: ${executeCmd}`
+    )
+    assert.ok(execCalls[0].args.includes('-activate'))
+    assert.equal(sanitizeTerminalNotifierText('(hello)'), '\\(hello)')
+    assert.equal(sanitizeTerminalNotifierText('hello'), 'hello')
     const urlMatch = executeCmd.match(/http:\/\/127\.0\.0\.1:\d+\/focus\/[a-f0-9]+/)
     assert.ok(urlMatch, `Expected callback URL in -execute: ${executeCmd}`)
 

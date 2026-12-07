@@ -13,6 +13,19 @@ function shellQuote(value) {
   return `'${String(value ?? '').replace(/'/g, `'\\''`)}'`
 }
 
+/**
+ * terminal-notifier parses CLI flags via Objective-C NSUserDefaults, which interprets
+ * values starting with `(`, `{`, `<`, `[` or `-` as OpenStep plists / flags and drops
+ * them (`command: (null)`). Prefix leading special chars safely so text stays a string.
+ */
+export function sanitizeTerminalNotifierText(value) {
+  const str = String(value ?? '')
+  if (/^[(\[{<-]/.test(str)) {
+    return `\\${str}`
+  }
+  return str
+}
+
 export function buildCliFocusFallbackCommand(focusTarget, orcaCliPath) {
   if (!focusTarget || typeof focusTarget !== 'object' || !orcaCliPath) {
     return null
@@ -155,9 +168,16 @@ export function createDesktopNotifier(options = {}) {
     if (canUseTerminalNotifier) {
       try {
         const port = focusTarget ? await ensureCallbackServer() : null
-        const args = ['-title', title, '-message', body || title, '-sound', 'default']
+        const args = [
+          '-title',
+          sanitizeTerminalNotifierText(title),
+          '-message',
+          sanitizeTerminalNotifierText(body || title),
+          '-sound',
+          'default'
+        ]
         if (subtitle) {
-          args.push('-subtitle', subtitle)
+          args.push('-subtitle', sanitizeTerminalNotifierText(subtitle))
         }
         if (groupId) {
           args.push('-group', `orca-all-done:${groupId}`)
@@ -166,11 +186,13 @@ export function createDesktopNotifier(options = {}) {
           const token = rememberFocusTarget(focusTarget)
           const callbackUrl = `http://127.0.0.1:${port}/focus/${token}`
           const cliFallback = buildCliFocusFallbackCommand(focusTarget, orcaCliPath)
-          // Try live worker callback first; fall back to stateless Orca CLI if the worker restarted.
+          // Never start -execute with `(` — NSUserDefaults treats leading `(` as a plist array and drops it!
           const focusStep = cliFallback
-            ? `(/usr/bin/curl -fsS -m 2 -X POST ${shellQuote(callbackUrl)} >/dev/null 2>&1 || ${cliFallback})`
+            ? `if ! /usr/bin/curl -fsS -m 2 -X POST ${shellQuote(callbackUrl)} >/dev/null 2>&1; then ${cliFallback}; fi`
             : `/usr/bin/curl -fsS -m 2 -X POST ${shellQuote(callbackUrl)} >/dev/null 2>&1`
           args.push(
+            '-activate',
+            ORCA_MACOS_BUNDLE_ID,
             '-execute',
             `${focusStep}; /usr/bin/open -b ${shellQuote(ORCA_MACOS_BUNDLE_ID)} >/dev/null 2>&1`
           )
@@ -178,6 +200,8 @@ export function createDesktopNotifier(options = {}) {
           const cliFallback = buildCliFocusFallbackCommand(focusTarget, orcaCliPath)
           if (cliFallback) {
             args.push(
+              '-activate',
+              ORCA_MACOS_BUNDLE_ID,
               '-execute',
               `${cliFallback}; /usr/bin/open -b ${shellQuote(ORCA_MACOS_BUNDLE_ID)} >/dev/null 2>&1`
             )

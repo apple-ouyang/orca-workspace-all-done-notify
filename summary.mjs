@@ -558,7 +558,7 @@ export function applyRichSummaryToNotification({
   if (rich.summary) {
     body =
       paneCount > 1
-        ? `[${paneCount}/${paneCount}] ${rich.summary}`
+        ? `${paneCount}/${paneCount} · ${rich.summary}`
         : rich.summary
   }
 

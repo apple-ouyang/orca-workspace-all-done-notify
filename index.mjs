@@ -546,10 +546,14 @@ export function createAllDoneNotifyController(orca, options = {}) {
     }
     // Hold parent completion notifications while any orchestrated child/descendant worker is still running.
     if (rich && rich.activeChildCount > 0) {
+      const prevHeld = heldTargetChildren.get(targetKey)
+      const changed = !prevHeld || prevHeld.size !== rich.activeChildCount
       holdTargetForChildren(targetKey, rich.activeChildPaneKeys)
-      orca.log?.(
-        `[workspace-all-done-notify] holding ${targetKey}: ${rich.activeChildCount} child agent(s) still active`
-      )
+      if (changed) {
+        orca.log?.(
+          `[workspace-all-done-notify] holding ${targetKey}: ${rich.activeChildCount} child agent(s) still active`
+        )
+      }
       await pushUiState()
       return
     }
