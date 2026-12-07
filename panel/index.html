@@ -215,7 +215,8 @@
     <script>
       const I18N = {
         en: {
-          title: 'Workspace All-Done Notify',
+          title: 'All-Done Notify',
+          subtitleTab: 'Notifies each tab once all of its agents and subagents finish',
           subtitleWorkspace: 'Notifies once every agent in a workspace finishes',
           subtitleGlobal: 'Notifies once every agent across all workspaces finishes',
           pause: 'Pause',
@@ -249,7 +250,8 @@
           }
         },
         'zh-CN': {
-          title: '工作区聚合完成通知',
+          title: '聚合完成通知',
+          subtitleTab: '每个 Tab 下所有 Agent（含分屏与子任务）全部完成后分别发通知',
           subtitleWorkspace: '同一工作区下所有 Agent（含子任务）都完成后再发通知',
           subtitleGlobal: '所有工作区的全部 Agent 都完成后统一发通知',
           pause: '暂停通知',
@@ -368,7 +370,13 @@
           <div class="header">
             <div>
               <h1 class="title">${escapeHtml(t.title)}</h1>
-              <div class="subtitle">${escapeHtml(config.scope === 'global' ? t.subtitleGlobal : t.subtitleWorkspace)}</div>
+              <div class="subtitle">${escapeHtml(
+                config.scope === 'global'
+                  ? t.subtitleGlobal
+                  : config.scope === 'workspace'
+                    ? t.subtitleWorkspace
+                    : t.subtitleTab
+              )}</div>
             </div>
           </div>
           <div class="actions">

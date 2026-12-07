@@ -3,7 +3,8 @@ import {
   createWorkspaceCompletionTracker,
   formatAttentionMessage,
   isChineseLanguage,
-  normalizeConfig
+  normalizeConfig,
+  parseTabTargetKey
 } from './tracker.mjs'
 
 const STATUS_BAR_ITEM_ID = 'all-done-pill'
@@ -34,6 +35,14 @@ export function formatStatusBarPill(snapshot, isZh) {
     }
   }
   if (summary.totalWorking > 0) {
+    const scopeHintZh =
+      config.scope === 'tab'
+        ? '每个 Tab 下所有 Agent 完成后分别通知'
+        : '全部结束后统一通知'
+    const scopeHintEn =
+      config.scope === 'tab'
+        ? 'will notify each tab once all of its agents finish'
+        : 'will notify once all finish'
     return {
       text: isZh
         ? `${summary.totalWorking} 运行中`
@@ -41,8 +50,8 @@ export function formatStatusBarPill(snapshot, isZh) {
       icon: 'activity',
       tone: 'warning',
       tooltip: isZh
-        ? `${summary.activeWorkspaces} 个工作区共 ${summary.totalWorking} 个 Agent 运行中，全部结束后统一通知`
-        : `${summary.totalWorking} agent(s) running across ${summary.activeWorkspaces} workspace(s); will notify once all finish`
+        ? `${summary.activeWorkspaces} 个工作区共 ${summary.totalWorking} 个 Agent 运行中，${scopeHintZh}`
+        : `${summary.totalWorking} agent(s) running across ${summary.activeWorkspaces} workspace(s); ${scopeHintEn}`
     }
   }
   if (summary.pendingNotifications > 0) {
@@ -176,6 +185,24 @@ export function createAllDoneNotifyController(orca, options = {}) {
   }
 
   async function verifyHostIdle(targetKey) {
+    const parsedTab = parseTabTargetKey(targetKey)
+    if (parsedTab) {
+      if (orca.host?.has?.('agents.list')) {
+        try {
+          const res = await orca.host.call('agents.list', {
+            workspaceId: parsedTab.workspaceId
+          })
+          if (res && Array.isArray(res.agents)) {
+            tracker.reconcileWorkspaceAgents(parsedTab.workspaceId, res.agents)
+            return !tracker.hasActivePanesInTab(parsedTab.workspaceId, parsedTab.tabGroupId)
+          }
+        } catch {
+          // Fall back to event-tracked tab state on older Host API (<1.10).
+        }
+      }
+      return !tracker.hasActivePanesInTab(parsedTab.workspaceId, parsedTab.tabGroupId)
+    }
+
     if (targetKey === '__global__') {
       if (orca.host?.has?.('workspace.list')) {
         try {
@@ -351,12 +378,14 @@ export function createAllDoneNotifyController(orca, options = {}) {
       return
     }
     const effect = tracker.observeAgentStatus(payload, config)
+    const targetKey = effect.targetKey ?? effect.workspaceId
     if (effect.action === 'cancel-pending') {
-      cancelPending(effect.workspaceId)
+      cancelPending(targetKey)
       await pushUiState()
       return
     }
     if (effect.action === 'notify-attention') {
+      cancelPending(targetKey)
       cancelPending(effect.workspaceId)
       cancelPending('__global__')
       const msg = formatAttentionMessage({
@@ -376,7 +405,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
       return
     }
     if (effect.action === 'schedule-all-done') {
-      scheduleAllDone(effect.workspaceId)
+      scheduleAllDone(targetKey)
       await pushUiState()
       return
     }
@@ -398,6 +427,11 @@ export function createAllDoneNotifyController(orca, options = {}) {
     const removedId = tracker.removeWorkspace(payload)
     if (removedId) {
       cancelPending(removedId)
+      for (const key of [...pendingTimers.keys()]) {
+        if (key.startsWith(`tabtarget::${removedId}::`)) {
+          cancelPending(key)
+        }
+      }
     }
     await pushUiState()
   }

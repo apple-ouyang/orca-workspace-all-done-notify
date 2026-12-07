@@ -3,12 +3,17 @@ export const ATTENTION_AGENT_STATES = new Set(['blocked', 'waiting'])
 export const DEFAULT_SETTLE_DELAY_SECONDS = 3
 export const MAX_HISTORY_ENTRIES = 30
 
+const SYNTHETIC_PANE_PREFIXES = new Set(['session', 'chat', 'terminal', 'agent'])
+
 export function normalizeConfig(raw = {}) {
   const uiLanguage =
     raw.uiLanguage === 'en' || raw.uiLanguage === 'zh-CN' || raw.uiLanguage === 'auto'
       ? raw.uiLanguage
       : 'auto'
-  const scope = raw.scope === 'global' ? 'global' : 'workspace'
+  const scope =
+    raw.scope === 'workspace' || raw.scope === 'global' || raw.scope === 'tab'
+      ? raw.scope
+      : 'tab'
   const settleDelaySeconds =
     typeof raw.settleDelaySeconds === 'number' && Number.isFinite(raw.settleDelaySeconds)
       ? Math.min(30, Math.max(0, Math.round(raw.settleDelaySeconds)))
@@ -51,6 +56,45 @@ export function normalizeWorkspaceKey(payload) {
   return null
 }
 
+/**
+ * Derive a stable tab-level grouping key for a pane inside a workspace.
+ * - Split terminal panes share `<tabId>:<leafId>` -> grouped by `tab:<tabId>`.
+ * - Native chats (`chat:<sessionId>` / `session:<sessionId>`) or standalone panes stay scoped to
+ *   that single tab (whose combined `state` already folds in all subagents and background tasks).
+ */
+export function resolveTabGroupId(paneKey) {
+  if (typeof paneKey !== 'string' || paneKey.length === 0) {
+    return 'pane:unknown'
+  }
+  const firstColon = paneKey.indexOf(':')
+  if (firstColon > 0 && firstColon === paneKey.lastIndexOf(':') && firstColon < paneKey.length - 1) {
+    const prefix = paneKey.slice(0, firstColon)
+    if (!SYNTHETIC_PANE_PREFIXES.has(prefix)) {
+      return `tab:${prefix}`
+    }
+  }
+  return `pane:${paneKey}`
+}
+
+export function makeTabTargetKey(workspaceId, tabGroupId) {
+  return `tabtarget::${workspaceId}::${tabGroupId}`
+}
+
+export function parseTabTargetKey(targetKey) {
+  if (typeof targetKey !== 'string' || !targetKey.startsWith('tabtarget::')) {
+    return null
+  }
+  const rest = targetKey.slice('tabtarget::'.length)
+  const sep = rest.indexOf('::')
+  if (sep <= 0) {
+    return null
+  }
+  return {
+    workspaceId: rest.slice(0, sep),
+    tabGroupId: rest.slice(sep + 2)
+  }
+}
+
 export function formatWorkspaceLabel(ws) {
   if (!ws) {
     return null
@@ -61,6 +105,23 @@ export function formatWorkspaceLabel(ws) {
     return `${project} / ${name}`
   }
   return name || project || ws.id || null
+}
+
+export function formatTabLabel(panes, fallbackWorkspaceName, isZh) {
+  const titles = []
+  for (const pane of panes) {
+    const label = (pane.title || pane.agent || '').trim()
+    if (label && !titles.includes(label)) {
+      titles.push(label)
+    }
+  }
+  if (titles.length === 1) {
+    return titles[0]
+  }
+  if (titles.length > 1) {
+    return `${titles[0]} +${titles.length - 1}`
+  }
+  return fallbackWorkspaceName || (isZh ? '标签页' : 'Tab')
 }
 
 function summarizeOutcomes(panes) {
@@ -84,12 +145,47 @@ function summarizeOutcomes(panes) {
 export function formatAllDoneMessage({
   scope,
   workspaceName,
+  tabLabel,
   panes,
   workspaceCount,
   isZh
 }) {
   const counts = summarizeOutcomes(panes)
   const agentCount = Math.max(1, counts.total)
+
+  if (scope === 'tab') {
+    const subject = tabLabel || (isZh ? '标签页' : 'Tab')
+    const wsSuffix = workspaceName && workspaceName !== subject ? ` (${workspaceName})` : ''
+    const title = isZh
+      ? `标签页已完成 · ${subject}${wsSuffix}`
+      : `Tab done · ${subject}${wsSuffix}`
+    if (isZh) {
+      const parts = [
+        agentCount === 1
+          ? '该 Tab 下所有任务与子 Agent 已完成'
+          : `该 Tab 下全部 ${agentCount} 个 Agent 已完成`
+      ]
+      if (counts.failed > 0) {
+        parts.push(`${counts.failed} 个失败`)
+      }
+      if (counts.interrupted > 0) {
+        parts.push(`${counts.interrupted} 个已中断`)
+      }
+      return { title: title.slice(0, 120), body: parts.join(' · ') }
+    }
+    const parts = [
+      agentCount === 1
+        ? 'All agent work in this tab finished'
+        : `All ${agentCount} agents in this tab finished`
+    ]
+    if (counts.failed > 0) {
+      parts.push(`${counts.failed} failed`)
+    }
+    if (counts.interrupted > 0) {
+      parts.push(`${counts.interrupted} stopped`)
+    }
+    return { title: title.slice(0, 120), body: parts.join(' · ') }
+  }
 
   if (scope === 'global') {
     const title = isZh ? '所有工作区任务已完成' : 'All Orca workspaces done'
@@ -214,6 +310,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
         panes: new Map(),
         batchActive: false,
         batchPanes: new Map(),
+        tabBatches: new Map(),
         lastCompletedAt: null,
         lastUpdatedAt: nowFn()
       }
@@ -242,6 +339,20 @@ export function createWorkspaceCompletionTracker(options = {}) {
     }
     record.lastUpdatedAt = nowFn()
     return record
+  }
+
+  function ensureTabBatch(ws, tabGroupId) {
+    let batch = ws.tabBatches.get(tabGroupId)
+    if (!batch) {
+      batch = {
+        tabGroupId,
+        active: false,
+        panes: new Map(),
+        lastCompletedAt: null
+      }
+      ws.tabBatches.set(tabGroupId, batch)
+    }
+    return batch
   }
 
   function setFocusedContext(context) {
@@ -309,7 +420,6 @@ export function createWorkspaceCompletionTracker(options = {}) {
         globalBatchActive = true
       }
     }
-    // Remove workspaces that no longer exist in Orca and have no active panes.
     for (const [id, ws] of workspaces.entries()) {
       if (!seenIds.has(id) && !hasActivePanes(ws)) {
         workspaces.delete(id)
@@ -368,8 +478,10 @@ export function createWorkspaceCompletionTracker(options = {}) {
       liveKeys.add(paneKey)
       const prev = ws.panes.get(paneKey)
       const nextState = typeof item.state === 'string' ? item.state : 'done'
+      const tabGroupId = resolveTabGroupId(paneKey)
       const paneRecord = {
         paneKey,
+        tabGroupId,
         terminalId: item.terminalId ?? prev?.terminalId ?? null,
         sessionId: item.sessionId ?? prev?.sessionId ?? null,
         title: item.title ?? prev?.title ?? item.agent ?? null,
@@ -384,19 +496,26 @@ export function createWorkspaceCompletionTracker(options = {}) {
         updatedAt: item.stateStartedAt ?? nowFn()
       }
       ws.panes.set(paneKey, paneRecord)
+      const tabBatch = ensureTabBatch(ws, tabGroupId)
       if (ACTIVE_AGENT_STATES.has(nextState)) {
         ws.batchActive = true
         ws.batchPanes.set(paneKey, paneRecord)
+        tabBatch.active = true
+        tabBatch.panes.set(paneKey, paneRecord)
         globalBatchActive = true
         globalBatchPanes.set(`${canonical}::${paneKey}`, {
           workspaceId: canonical,
           ...paneRecord
         })
-      } else if (ws.batchActive && ws.batchPanes.has(paneKey)) {
-        ws.batchPanes.set(paneKey, paneRecord)
+      } else {
+        if (ws.batchActive && ws.batchPanes.has(paneKey)) {
+          ws.batchPanes.set(paneKey, paneRecord)
+        }
+        if (tabBatch.active && tabBatch.panes.has(paneKey)) {
+          tabBatch.panes.set(paneKey, paneRecord)
+        }
       }
     }
-    // Drop panes that vanished (e.g., closed terminal tab) when we got a fresh authoritative list.
     for (const [paneKey] of ws.panes.entries()) {
       if (!liveKeys.has(paneKey)) {
         ws.panes.delete(paneKey)
@@ -414,6 +533,15 @@ export function createWorkspaceCompletionTracker(options = {}) {
     return false
   }
 
+  function hasActivePanesInTab(ws, tabGroupId) {
+    for (const pane of ws.panes.values()) {
+      if (pane.tabGroupId === tabGroupId && ACTIVE_AGENT_STATES.has(pane.state)) {
+        return true
+      }
+    }
+    return false
+  }
+
   function hasAnyActiveWorkspace() {
     for (const ws of workspaces.values()) {
       if (hasActivePanes(ws)) {
@@ -421,6 +549,35 @@ export function createWorkspaceCompletionTracker(options = {}) {
       }
     }
     return false
+  }
+
+  function migrateSyntheticPane(ws, workspaceId, oldKey, newPaneKey, newTabGroupId) {
+    const oldPane = ws.panes.get(oldKey)
+    if (!oldPane) {
+      return null
+    }
+    ws.panes.delete(oldKey)
+    if (ws.batchPanes.has(oldKey)) {
+      ws.batchPanes.delete(oldKey)
+    }
+    globalBatchPanes.delete(`${workspaceId}::${oldKey}`)
+
+    const oldTabBatch = ws.tabBatches.get(oldPane.tabGroupId)
+    if (oldTabBatch) {
+      const wasActive = oldTabBatch.active
+      oldTabBatch.panes.delete(oldKey)
+      if (oldPane.tabGroupId !== newTabGroupId) {
+        if (wasActive) {
+          const nextTabBatch = ensureTabBatch(ws, newTabGroupId)
+          nextTabBatch.active = true
+          nextTabBatch.panes.set(newPaneKey, oldPane)
+        }
+        if (oldTabBatch.panes.size === 0) {
+          ws.tabBatches.delete(oldPane.tabGroupId)
+        }
+      }
+    }
+    return oldPane
   }
 
   function observeAgentStatus(payload, config) {
@@ -435,17 +592,15 @@ export function createWorkspaceCompletionTracker(options = {}) {
     }
 
     const ws = ensureWorkspace(workspaceId, { rawId: rawId ?? undefined })
-    // Merge any synthetic placeholder created earlier by agents.list (which lacks paneKey).
+    const tabGroupId = resolveTabGroupId(payload.paneKey)
+    const tabTargetKey = makeTabTargetKey(workspaceId, tabGroupId)
+
     const existingMatchedKey = findMatchingPaneKey(ws, payload)
     let prev = ws.panes.get(payload.paneKey)
     if (!prev && existingMatchedKey && existingMatchedKey !== payload.paneKey) {
-      prev = ws.panes.get(existingMatchedKey)
-      ws.panes.delete(existingMatchedKey)
-      if (ws.batchPanes.has(existingMatchedKey)) {
-        ws.batchPanes.delete(existingMatchedKey)
-      }
-      globalBatchPanes.delete(`${workspaceId}::${existingMatchedKey}`)
+      prev = migrateSyntheticPane(ws, workspaceId, existingMatchedKey, payload.paneKey, tabGroupId)
     }
+
     const nextState = payload.state
     const mainState = payload.mainAgent?.state ?? null
     const outcome = payload.mainAgent?.outcome ?? null
@@ -453,6 +608,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
 
     const paneRecord = {
       paneKey: payload.paneKey,
+      tabGroupId,
       terminalId: payload.terminalId ?? prev?.terminalId ?? null,
       sessionId: payload.sessionId ?? prev?.sessionId ?? null,
       title: payload.title ?? prev?.title ?? null,
@@ -465,10 +621,13 @@ export function createWorkspaceCompletionTracker(options = {}) {
     }
     ws.panes.set(payload.paneKey, paneRecord)
 
-    // Any pane working/monitoring/waiting/blocked keeps the workspace batch open.
+    const tabBatch = ensureTabBatch(ws, tabGroupId)
+
     if (ACTIVE_AGENT_STATES.has(nextState)) {
       ws.batchActive = true
       ws.batchPanes.set(payload.paneKey, paneRecord)
+      tabBatch.active = true
+      tabBatch.panes.set(payload.paneKey, paneRecord)
       globalBatchActive = true
       globalBatchPanes.set(`${workspaceId}::${payload.paneKey}`, {
         workspaceId,
@@ -481,6 +640,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
           paneRecord.attentionNotifiedState = nextState
           return {
             action: 'notify-attention',
+            targetKey: config.scope === 'tab' ? tabTargetKey : workspaceId,
             workspaceId,
             workspaceName: formatWorkspaceLabel(ws),
             paneKey: payload.paneKey,
@@ -491,13 +651,20 @@ export function createWorkspaceCompletionTracker(options = {}) {
       } else {
         paneRecord.attentionNotifiedState = null
       }
-      return { action: 'cancel-pending', workspaceId }
+      return {
+        action: 'cancel-pending',
+        targetKey: config.scope === 'tab' ? tabTargetKey : config.scope === 'global' ? '__global__' : workspaceId,
+        workspaceId
+      }
     }
 
-    // Combined state is 'done' (meaning both main agent AND all child/background work settled).
+    // Combined state is 'done' (main agent AND all subagents/background tasks in this pane settled).
     paneRecord.attentionNotifiedState = null
     if (ws.batchActive) {
       ws.batchPanes.set(payload.paneKey, paneRecord)
+    }
+    if (tabBatch.active) {
+      tabBatch.panes.set(payload.paneKey, paneRecord)
     }
     if (globalBatchActive) {
       globalBatchPanes.set(`${workspaceId}::${payload.paneKey}`, {
@@ -506,23 +673,33 @@ export function createWorkspaceCompletionTracker(options = {}) {
       })
     }
 
+    if (config.scope === 'tab') {
+      if (!tabBatch.active) {
+        return { action: 'ignore' }
+      }
+      if (hasActivePanesInTab(ws, tabGroupId)) {
+        return { action: 'cancel-pending', targetKey: tabTargetKey, workspaceId }
+      }
+      return { action: 'schedule-all-done', targetKey: tabTargetKey, workspaceId }
+    }
+
     if (config.scope === 'global') {
       if (!globalBatchActive) {
         return { action: 'ignore' }
       }
       if (hasAnyActiveWorkspace()) {
-        return { action: 'cancel-pending', workspaceId: '__global__' }
+        return { action: 'cancel-pending', targetKey: '__global__', workspaceId }
       }
-      return { action: 'schedule-all-done', workspaceId: '__global__' }
+      return { action: 'schedule-all-done', targetKey: '__global__', workspaceId }
     }
 
     if (!ws.batchActive) {
       return { action: 'ignore' }
     }
     if (hasActivePanes(ws)) {
-      return { action: 'cancel-pending', workspaceId }
+      return { action: 'cancel-pending', targetKey: workspaceId, workspaceId }
     }
-    return { action: 'schedule-all-done', workspaceId }
+    return { action: 'schedule-all-done', targetKey: workspaceId, workspaceId }
   }
 
   function removeWorkspace(payload) {
@@ -544,6 +721,53 @@ export function createWorkspaceCompletionTracker(options = {}) {
     const isZh = optionsForConsume.isZh === true
     const verifiedBusy = optionsForConsume.verifiedBusy === true
 
+    const parsedTab = parseTabTargetKey(targetKey)
+    if (parsedTab) {
+      const ws = workspaces.get(parsedTab.workspaceId)
+      if (!ws) {
+        return null
+      }
+      const tabBatch = ws.tabBatches.get(parsedTab.tabGroupId)
+      if (
+        !tabBatch ||
+        !tabBatch.active ||
+        verifiedBusy ||
+        hasActivePanesInTab(ws, parsedTab.tabGroupId)
+      ) {
+        return null
+      }
+      const panes = [...tabBatch.panes.values()]
+      tabBatch.active = false
+      tabBatch.panes = new Map()
+      tabBatch.lastCompletedAt = nowFn()
+      ws.lastCompletedAt = tabBatch.lastCompletedAt
+      if (!hasActivePanes(ws)) {
+        ws.batchActive = false
+        ws.batchPanes = new Map()
+      }
+
+      const workspaceLabel = formatWorkspaceLabel(ws)
+      const tabLabel = formatTabLabel(panes, workspaceLabel, isZh)
+      const suppressed = config.suppressWhenFocused && isWorkspaceFocused(ws.id)
+      const msg = formatAllDoneMessage({
+        scope: 'tab',
+        workspaceName: workspaceLabel,
+        tabLabel,
+        panes,
+        workspaceCount: 1,
+        isZh
+      })
+      return {
+        targetKey,
+        workspaceId: ws.id,
+        workspaceName: workspaceLabel,
+        tabLabel,
+        paneCount: Math.max(1, panes.length),
+        suppressed,
+        ...msg
+      }
+    }
+
     if (targetKey === '__global__') {
       if (!globalBatchActive || verifiedBusy || hasAnyActiveWorkspace()) {
         return null
@@ -558,10 +782,18 @@ export function createWorkspaceCompletionTracker(options = {}) {
           ws.batchPanes = new Map()
           ws.lastCompletedAt = nowFn()
         }
+        for (const tabBatch of ws.tabBatches.values()) {
+          if (tabBatch.active && !hasActivePanesInTab(ws, tabBatch.tabGroupId)) {
+            tabBatch.active = false
+            tabBatch.panes = new Map()
+            tabBatch.lastCompletedAt = nowFn()
+          }
+        }
       }
       const msg = formatAllDoneMessage({
         scope: 'global',
         workspaceName: null,
+        tabLabel: null,
         panes,
         workspaceCount: touchedWorkspaces.size,
         isZh
@@ -584,12 +816,20 @@ export function createWorkspaceCompletionTracker(options = {}) {
     ws.batchActive = false
     ws.batchPanes = new Map()
     ws.lastCompletedAt = nowFn()
+    for (const tabBatch of ws.tabBatches.values()) {
+      if (tabBatch.active && !hasActivePanesInTab(ws, tabBatch.tabGroupId)) {
+        tabBatch.active = false
+        tabBatch.panes = new Map()
+        tabBatch.lastCompletedAt = ws.lastCompletedAt
+      }
+    }
 
     const suppressed = config.suppressWhenFocused && isWorkspaceFocused(targetKey)
     const workspaceLabel = formatWorkspaceLabel(ws)
     const msg = formatAllDoneMessage({
       scope: 'workspace',
       workspaceName: workspaceLabel,
+      tabLabel: null,
       panes,
       workspaceCount: 1,
       isZh
@@ -636,14 +876,18 @@ export function createWorkspaceCompletionTracker(options = {}) {
       if (workingCount > 0 || attentionCount > 0) {
         activeWorkspaces += 1
       }
-      // Show workspaces that have tracked panes, active batch, or recent completion.
+      const hasPendingInWorkspace =
+        pendingSet.has(ws.id) ||
+        pendingSet.has('__global__') ||
+        [...pendingSet].some((k) => k.startsWith(`tabtarget::${ws.id}::`))
+
       if (panes.length > 0 || ws.batchActive || ws.lastCompletedAt !== null) {
         let aggregateState = 'idle'
         if (attentionCount > 0) {
           aggregateState = 'attention'
         } else if (workingCount > 0) {
           aggregateState = 'working'
-        } else if (pendingSet.has(ws.id) || pendingSet.has('__global__')) {
+        } else if (hasPendingInWorkspace) {
           aggregateState = 'settling'
         } else if (doneCount > 0 || ws.lastCompletedAt !== null) {
           aggregateState = 'done'
@@ -663,6 +907,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
           lastUpdatedAt: ws.lastUpdatedAt,
           panes: panes.map((p) => ({
             paneKey: p.paneKey,
+            tabGroupId: p.tabGroupId,
             title: p.title,
             agent: p.agent,
             state: p.state,
@@ -706,6 +951,10 @@ export function createWorkspaceCompletionTracker(options = {}) {
     clearHistory,
     getSnapshot,
     isWorkspaceFocused,
+    hasActivePanesInTab: (workspaceId, tabGroupId) => {
+      const ws = workspaces.get(aliasToCanonical.get(workspaceId) ?? workspaceId)
+      return ws ? hasActivePanesInTab(ws, tabGroupId) : false
+    },
     getWorkspace: (id) => workspaces.get(aliasToCanonical.get(id) ?? id) ?? null
   }
 }

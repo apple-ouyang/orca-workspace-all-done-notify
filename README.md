@@ -1,11 +1,11 @@
 # Workspace All-Done Notify for Orca
 
-Batch agent completion notifications in [Orca](https://orca.dev) so you get **one notification only after every agent (including subagents and background tasks) in a workspace finishes** — instead of separate pings from each individual agent turn.
+Batch agent completion notifications in [Orca](https://orca.dev) so you get **one notification per tab only after every agent, split pane, and subagent inside that tab finishes** — instead of separate pings from each individual turn.
 
 ## Features
 
-- **Per-workspace all-done batching (default)** — Tracks every agent pane in a workspace and waits until all of them settle into `done` (including combined child/subagent work) before sending one summary notification.
-- **Optional global mode** — Switch `Completion scope` to `All workspaces (global)` to be notified once every running agent across all Orca workspaces finishes.
+- **Per-tab all-done batching (default)** — Tracks every split pane and child/subagent inside each tab independently: Tab 1 notifies as soon as all of Tab 1's agents settle into `done`, without being blocked by Tab 2 in the same workspace.
+- **Optional workspace & global modes** — Switch `Completion scope` to `Per workspace` or `All workspaces (global)` if you want broader aggregation.
 - **Settle grace period** — Configurable 0–30 second grace window (default 3 s) cancels the pending notification if a follow-up turn or subagent starts immediately.
 - **Immediate input alerts** — Still notifies right away when any agent enters `blocked` or `waiting` for approval/input, so a workspace never stalls silently.
 - **Authoritative double-check** — Before firing, re-checks Orca's `agents.list` / `workspace.list` status so pre-existing agents started before plugin activation are never missed.
@@ -24,7 +24,7 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 | Setting | Default | Description |
 | --- | --- | --- |
 | `uiLanguage` | `auto` | Panel and notification language (`auto`, `en`, `zh-CN`). |
-| `scope` | `workspace` | `workspace` notifies per workspace; `global` waits for all workspaces. |
+| `scope` | `tab` | `tab` notifies per tab (all split panes + subagents in that tab); `workspace` waits per workspace; `global` waits for all workspaces. |
 | `settleDelaySeconds` | `3` | Grace window (0–30 s) before sending the batched completion alert. |
 | `notifyOnAttention` | `true` | Immediately notify when an agent is `blocked` or `waiting` for input. |
 | `suppressWhenFocused` | `true` | Skip completion alerts for the currently focused workspace. |

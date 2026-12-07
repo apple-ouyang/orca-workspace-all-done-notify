@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "workspace-all-done-notify",
   "name": "Workspace All-Done Notify",
-  "version": "1.0.0",
-  "description": "Batch agent completion notifications per workspace (or globally): wait until every agent and subagent in a workspace finishes before notifying, while still alerting immediately when any agent needs input.",
+  "version": "1.1.0",
+  "description": "Batch agent completion notifications per tab (default), per workspace, or globally: wait until every agent, split pane, and subagent finishes before notifying, while alerting immediately when input is needed.",
   "author": {
     "name": "apple-ouyang",
     "url": "https://github.com/apple-ouyang"
@@ -91,15 +91,17 @@
       {
         "key": "scope",
         "title": "Completion scope",
-        "description": "Notify once every agent in the same workspace finishes, or wait until every workspace across Orca is done.",
+        "description": "Notify once every agent and child task in the same tab finishes (default), per workspace, or across all workspaces.",
         "type": "string",
-        "default": "workspace",
+        "default": "tab",
         "enum": [
+          "tab",
           "workspace",
           "global"
         ],
         "enumLabels": [
-          "Per workspace (recommended)",
+          "Per tab (recommended)",
+          "Per workspace",
           "All workspaces (global)"
         ]
       },

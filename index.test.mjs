@@ -576,3 +576,153 @@ test('hydrates non-focused busy workspaces with project/name labels on startup r
 
   controller.dispose()
 })
+
+test('default tab scope notifies Tab A immediately even while Tab B in the same workspace is still working', async () => {
+  const timers = createManualTimers()
+  const harness = createFakeOrca({
+    settings: { scope: undefined, suppressWhenFocused: false },
+    agentsByWorkspace: {
+      'ws-alpha': [
+        { terminalId: 't1', paneKey: 'tab-1:11111111-1111-4111-8111-111111111111', title: 'Claude', state: 'working' },
+        { terminalId: 't2', paneKey: 'tab-2:22222222-2222-4222-8222-222222222222', title: 'Codex', state: 'working' }
+      ]
+    }
+  })
+  const controller = createAllDoneNotifyController(harness.orca, {
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout
+  })
+  await controller.refresh()
+
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-1:11111111-1111-4111-8111-111111111111',
+    terminalId: 't1',
+    title: 'Claude',
+    state: 'working',
+    receivedAt: 1000
+  })
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-2:22222222-2222-4222-8222-222222222222',
+    terminalId: 't2',
+    title: 'Codex',
+    state: 'working',
+    receivedAt: 1005
+  })
+
+  // Tab 1 finishes while Tab 2 is still working -> Tab 1 MUST notify on its own.
+  harness.setAgents('ws-alpha', [
+    { terminalId: 't1', paneKey: 'tab-1:11111111-1111-4111-8111-111111111111', title: 'Claude', state: 'done' },
+    { terminalId: 't2', paneKey: 'tab-2:22222222-2222-4222-8222-222222222222', title: 'Codex', state: 'working' }
+  ])
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-1:11111111-1111-4111-8111-111111111111',
+    terminalId: 't1',
+    title: 'Claude',
+    state: 'done',
+    receivedAt: 2000
+  })
+
+  assert.equal(timers.size, 1)
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 1)
+  assert.equal(harness.notifications[0].title, 'Tab done · Claude (feature/auth)')
+
+  controller.dispose()
+})
+
+test('tab scope waits for all split panes and subagents inside the same tab before notifying', async () => {
+  const timers = createManualTimers()
+  const harness = createFakeOrca({
+    settings: { scope: 'tab', suppressWhenFocused: false },
+    agentsByWorkspace: {
+      'ws-alpha': [
+        { terminalId: 't1', paneKey: 'tab-split:11111111-1111-4111-8111-111111111111', title: 'Lead', state: 'working' },
+        { terminalId: 't2', paneKey: 'tab-split:22222222-2222-4222-8222-222222222222', title: 'Worker', state: 'working' }
+      ]
+    }
+  })
+  const controller = createAllDoneNotifyController(harness.orca, {
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout
+  })
+  await controller.refresh()
+
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-split:11111111-1111-4111-8111-111111111111',
+    terminalId: 't1',
+    title: 'Lead',
+    state: 'working',
+    receivedAt: 1000
+  })
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-split:22222222-2222-4222-8222-222222222222',
+    terminalId: 't2',
+    title: 'Worker',
+    state: 'working',
+    receivedAt: 1005
+  })
+
+  // First pane in tab-split finishes -> must hold while sibling pane in same tab works.
+  harness.setAgents('ws-alpha', [
+    { terminalId: 't1', paneKey: 'tab-split:11111111-1111-4111-8111-111111111111', title: 'Lead', state: 'done' },
+    { terminalId: 't2', paneKey: 'tab-split:22222222-2222-4222-8222-222222222222', title: 'Worker', state: 'working' }
+  ])
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-split:11111111-1111-4111-8111-111111111111',
+    terminalId: 't1',
+    title: 'Lead',
+    state: 'done',
+    receivedAt: 2000
+  })
+  assert.equal(timers.size, 0)
+  assert.equal(harness.notifications.length, 0)
+
+  // Second pane in tab-split finishes (main done, subagents still running -> combined state working).
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-split:22222222-2222-4222-8222-222222222222',
+    terminalId: 't2',
+    title: 'Worker',
+    state: 'working',
+    mainAgent: { state: 'done', outcome: 'success', stateStartedAt: 2500 },
+    receivedAt: 2500
+  })
+  assert.equal(timers.size, 0)
+
+  // Subagents settle -> combined state becomes done -> one batched tab notification fires.
+  harness.setAgents('ws-alpha', [
+    { terminalId: 't1', paneKey: 'tab-split:11111111-1111-4111-8111-111111111111', title: 'Lead', state: 'done' },
+    { terminalId: 't2', paneKey: 'tab-split:22222222-2222-4222-8222-222222222222', title: 'Worker', state: 'done' }
+  ])
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-split:22222222-2222-4222-8222-222222222222',
+    terminalId: 't2',
+    title: 'Worker',
+    state: 'done',
+    mainAgent: { state: 'done', outcome: 'success', stateStartedAt: 3000 },
+    receivedAt: 3000
+  })
+  assert.equal(timers.size, 1)
+  await timers.flushAll()
+
+  assert.equal(harness.notifications.length, 1)
+  assert.match(harness.notifications[0].title, /^Tab done · Lead \+1/)
+  assert.match(harness.notifications[0].body, /All 2 agents in this tab finished/)
+
+  controller.dispose()
+})
