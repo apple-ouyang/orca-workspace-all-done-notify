@@ -9,7 +9,9 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 - **Settle grace period** — Configurable 0–30 second grace window (default 3 s) cancels the pending notification if a follow-up turn or subagent starts immediately.
 - **Immediate input alerts** — Still notifies right away when any agent enters `blocked` or `waiting` for approval/input, so a workspace never stalls silently.
 - **Authoritative double-check** — Before firing, re-checks Orca's `agents.list` / `workspace.list` status so pre-existing agents started before plugin activation are never missed.
-- **Status bar & bilingual sidebar panel** — Live count of running/attention agents, per-workspace pane status breakdown, notification history, and one-click Pause/Resume (`en` and `zh-CN`, following Orca's locale).
+- **Orca-style assistant summary** — Automatically extracts the agent's latest reply (`lastAssistantMessage` via `orca agent list` / `orca agent read`, with `terminal.read` fallback) so every notification shows what the agent actually finished.
+- **Click-to-focus routing (macOS + panel)** — When [`terminal-notifier`](https://github.com/julienXX/terminal-notifier) is installed on macOS, clicking a notification brings Orca to the front and focuses the exact terminal tab/pane (`terminal.focus`) or workspace (`workspace.open`, supporting both Git worktrees and folder workspaces). Falls back automatically to Orca's built-in `notifications.show` on other platforms.
+- **Status bar & bilingual sidebar panel** — Live count of running/attention agents, clickable workspace & notification history cards, and one-click Pause/Resume (`en` and `zh-CN`, following Orca's locale).
 
 ## Recommended Setup
 
@@ -28,6 +30,7 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 | `settleDelaySeconds` | `3` | Grace window (0–30 s) before sending the batched completion alert. |
 | `notifyOnAttention` | `true` | Immediately notify when an agent is `blocked` or `waiting` for input. |
 | `suppressWhenFocused` | `true` | Skip completion alerts for the currently focused workspace. |
+| `deliveryMode` | `auto` | `auto` uses clickable macOS notifications via `terminal-notifier` when installed (with fallback to Orca built-in); `orca` always uses Orca built-in `notifications.show`. |
 | `paused` | `false` | Temporarily mute plugin notifications while keeping status tracking active. |
 
 ## Development & Tests

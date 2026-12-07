@@ -1,3 +1,5 @@
+import { createDesktopNotifier } from './notifier.mjs'
+import { applyRichSummaryToNotification, fetchRichAgentContext } from './summary.mjs'
 import {
   ACTIVE_AGENT_STATES,
   createWorkspaceCompletionTracker,
@@ -79,6 +81,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
   const clearTimeoutFn = options.clearTimeout ?? clearTimeout
   const setIntervalFn = options.setInterval ?? setInterval
   const clearIntervalFn = options.clearInterval ?? clearInterval
+  const fetchRichContextFn = options.fetchRichAgentContext ?? fetchRichAgentContext
   const tracker = createWorkspaceCompletionTracker({ now: options.now })
 
   let config = normalizeConfig()
@@ -86,6 +89,44 @@ export function createAllDoneNotifyController(orca, options = {}) {
   const pendingTimers = new Map()
   let reconcileTimer = null
   let disposed = false
+
+  async function focusTarget(target) {
+    if (!target || typeof target !== 'object') {
+      return { focused: false }
+    }
+    await notifier.activateOrcaApp()
+    if (target.terminalId && orca.host?.has?.('terminal.focus')) {
+      try {
+        const res = await orca.host.call('terminal.focus', { terminalId: target.terminalId })
+        if (res?.focused) {
+          return { focused: true, via: 'terminal.focus' }
+        }
+      } catch {
+        // Fall back to workspace.open when terminal handle is no longer focusable.
+      }
+    }
+    if (target.workspaceId && orca.host?.has?.('workspace.open')) {
+      try {
+        const res = await orca.host.call('workspace.open', { workspaceId: target.workspaceId })
+        if (res?.opened) {
+          return { focused: true, via: 'workspace.open' }
+        }
+      } catch {
+        // Ignore if workspace cannot be opened.
+      }
+    }
+    return { focused: false }
+  }
+
+  const notifier =
+    options.notifier ??
+    createDesktopNotifier({
+      orca,
+      onFocus: focusTarget,
+      platform: options.platform,
+      terminalNotifierPath: options.terminalNotifierPath,
+      execFile: options.execFile
+    })
 
   function isZh() {
     return isChineseLanguage(config.uiLanguage, hostLocale)
@@ -277,13 +318,27 @@ export function createAllDoneNotifyController(orca, options = {}) {
     return snapshot
   }
 
-  async function deliverNotification({ kind, workspaceId, workspaceName, title, body, suppressed }) {
+  async function deliverNotification({
+    kind,
+    workspaceId,
+    workspaceName,
+    terminalId = null,
+    groupId = null,
+    title,
+    subtitle,
+    body,
+    suppressed
+  }) {
+    const focusInfo =
+      workspaceId || terminalId ? { workspaceId: workspaceId ?? null, terminalId: terminalId ?? null } : null
     if (config.paused) {
       tracker.recordHistory({
         kind,
         workspaceId,
         workspaceName,
+        terminalId,
         title,
+        subtitle,
         body,
         status: 'paused'
       })
@@ -295,7 +350,9 @@ export function createAllDoneNotifyController(orca, options = {}) {
         kind,
         workspaceId,
         workspaceName,
+        terminalId,
         title,
+        subtitle,
         body,
         status: 'suppressed-focused'
       })
@@ -303,13 +360,23 @@ export function createAllDoneNotifyController(orca, options = {}) {
       return { delivered: false, reason: 'suppressed-focused' }
     }
     try {
-      const result = await orca.host.call('notifications.show', { title, body })
+      const result = await notifier.send({
+        title,
+        subtitle,
+        body,
+        groupId: groupId ?? workspaceId ?? kind,
+        focusTarget: focusInfo,
+        deliveryMode: config.deliveryMode
+      })
       tracker.recordHistory({
         kind,
         workspaceId,
         workspaceName,
+        terminalId,
         title,
+        subtitle,
         body,
+        transport: result?.transport ?? 'orca',
         status: result?.delivered ? 'delivered' : 'skipped'
       })
       await pushUiState()
@@ -320,7 +387,9 @@ export function createAllDoneNotifyController(orca, options = {}) {
         kind,
         workspaceId,
         workspaceName,
+        terminalId,
         title,
+        subtitle,
         body,
         status: 'failed'
       })
@@ -343,12 +412,38 @@ export function createAllDoneNotifyController(orca, options = {}) {
       await pushUiState()
       return
     }
+    let rich = null
+    if (!config.paused && !batch.suppressed) {
+      try {
+        rich = await fetchRichContextFn({
+          panes: batch.panes,
+          orca
+        })
+      } catch {
+        rich = null
+      }
+    }
+    const content = applyRichSummaryToNotification({
+      baseTitle: batch.title,
+      baseBody: batch.body,
+      scope: config.scope,
+      workspaceName: batch.workspaceName,
+      tabLabel: batch.tabLabel ?? null,
+      paneCount: batch.paneCount,
+      rich,
+      isZh: isZh()
+    })
+    const primaryTerminalId =
+      rich?.terminalId ?? batch.panes?.find((pane) => pane.terminalId)?.terminalId ?? null
     await deliverNotification({
       kind: 'all-done',
       workspaceId: batch.workspaceId,
       workspaceName: batch.workspaceName,
-      title: batch.title,
-      body: batch.body,
+      terminalId: primaryTerminalId,
+      groupId: targetKey,
+      title: content.title,
+      subtitle: content.subtitle,
+      body: content.body,
       suppressed: batch.suppressed
     })
   }
@@ -398,6 +493,8 @@ export function createAllDoneNotifyController(orca, options = {}) {
         kind: 'attention',
         workspaceId: effect.workspaceId,
         workspaceName: effect.workspaceName,
+        terminalId: effect.terminalId ?? null,
+        groupId: `${targetKey}:attention`,
         title: msg.title,
         body: msg.body,
         suppressed: false
@@ -460,14 +557,21 @@ export function createAllDoneNotifyController(orca, options = {}) {
 
   async function sendTestNotification() {
     const zh = isZh()
+    const snapshot = tracker.getSnapshot(config, [...pendingTimers.keys()])
+    const sampleWs = snapshot.workspaces.find((ws) => ws.focused) ?? snapshot.workspaces[0] ?? null
     return deliverNotification({
       kind: 'test',
-      workspaceId: null,
-      workspaceName: zh ? '测试' : 'Test',
-      title: zh ? '工作区已完成 · 示例工作区' : 'Workspace done · sample-workspace',
+      workspaceId: sampleWs?.id ?? null,
+      workspaceName: sampleWs?.name ?? (zh ? '示例工作区' : 'sample-workspace'),
+      terminalId: null,
+      groupId: 'test',
+      title: zh
+        ? `${sampleWs?.name ?? '示例项目 / main'} · 测试标签页`
+        : `${sampleWs?.name ?? 'sample-repo / main'} · Test Tab`,
+      subtitle: zh ? '全部 2 个 Agent 已完成' : 'All 2 agents finished',
       body: zh
-        ? '全部 3 个 Agent 已完成（测试通知）'
-        : 'All 3 agents finished (test notification)',
+        ? '已完成测试并修复边界问题（点击此通知可跳转回 Orca 对应工作区/Tab）。'
+        : 'Finished checks and fixed edge cases (click this notification to jump back to Orca).',
       suppressed: false
     })
   }
@@ -498,6 +602,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
   function dispose() {
     disposed = true
     cancelAllPending()
+    notifier.dispose()
     if (reconcileTimer !== null) {
       clearIntervalFn(reconcileTimer)
       reconcileTimer = null
@@ -509,6 +614,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
     refresh,
     togglePause,
     sendTestNotification,
+    focusTarget,
     clearHistory,
     setHostLocale,
     startReconcileLoop,
@@ -588,6 +694,9 @@ export default async function activate(orca) {
     )
     activeDisposables.push(
       orca.panels.handle('state.clearHistory', () => activeController.clearHistory())
+    )
+    activeDisposables.push(
+      orca.panels.handle('state.focus', (input) => activeController.focusTarget(input))
     )
   }
 

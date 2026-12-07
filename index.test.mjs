@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAllDoneNotifyController } from './index.mjs'
+import { createDesktopNotifier } from './notifier.mjs'
+import {
+  applyRichSummaryToNotification,
+  cleanSummaryText,
+  fetchRichAgentContext
+} from './summary.mjs'
 
 function createFakeOrca(options = {}) {
   const settings = {
@@ -15,6 +21,7 @@ function createFakeOrca(options = {}) {
   const notifications = []
   const statusUpdates = []
   const panelPosts = []
+  const focusCalls = []
   let workspaces = options.workspaces ?? [
     { id: 'ws-alpha', name: 'feature/auth', branch: 'feature/auth', status: { state: 'active' } },
     { id: 'ws-beta', name: 'fix/billing', branch: 'fix/billing', status: { state: 'active' } }
@@ -28,6 +35,9 @@ function createFakeOrca(options = {}) {
       'statusBar.update',
       'workspace.list',
       'workspace.readContext',
+      'workspace.open',
+      'terminal.focus',
+      'terminal.read',
       'agents.list'
     ]
   )
@@ -36,6 +46,7 @@ function createFakeOrca(options = {}) {
     notifications,
     statusUpdates,
     panelPosts,
+    focusCalls,
     settings,
     setWorkspaces(next) {
       workspaces = next
@@ -83,6 +94,17 @@ function createFakeOrca(options = {}) {
               options.focusedContext?.workspaceId
             return { agents: wsId ? (agentsByWorkspace.get(wsId) ?? []) : [] }
           }
+          if (name === 'terminal.focus') {
+            focusCalls.push({ method: 'terminal.focus', params })
+            return { focused: true }
+          }
+          if (name === 'workspace.open') {
+            focusCalls.push({ method: 'workspace.open', params })
+            return { opened: true }
+          }
+          if (name === 'terminal.read') {
+            return { lines: options.terminalLines ?? [], truncated: false }
+          }
           throw new Error(`Unexpected host call: ${name}`)
         }
       }
@@ -127,7 +149,9 @@ test('waits until all agents in the same workspace finish before sending one bat
   })
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
 
@@ -196,7 +220,9 @@ test('does not notify while mainAgent is done but combined state is still workin
   const harness = createFakeOrca()
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
 
@@ -232,7 +258,9 @@ test('cancels pending all-done notification if a follow-up turn starts during th
   const harness = createFakeOrca()
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
 
@@ -272,7 +300,9 @@ test('alerts immediately on blocked/waiting without firing all-done prematurely'
   const harness = createFakeOrca()
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
 
@@ -323,7 +353,9 @@ test('re-checks authoritative agents.list before notifying and holds back if ano
   })
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
 
@@ -356,7 +388,9 @@ test('global scope waits across multiple workspaces before sending one notificat
   })
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
 
@@ -408,7 +442,9 @@ test('suppresses workspace completion notification when focused and suppressWhen
   })
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
   await controller.handleWorkspaceChanged({
@@ -445,7 +481,9 @@ test('supports Chinese localization and pause toggle', async () => {
   })
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
 
@@ -503,7 +541,9 @@ test('merges synthetic terminalId entries from agents.list with real paneKey eve
   })
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
 
@@ -547,7 +587,9 @@ test('hydrates non-focused busy workspaces with project/name labels on startup r
   })
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   const snapshot = await controller.refresh()
   const wsA = snapshot.workspaces.find((w) => w.id === 'ws-a')
@@ -590,7 +632,9 @@ test('default tab scope notifies Tab A immediately even while Tab B in the same 
   })
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
 
@@ -649,7 +693,9 @@ test('tab scope waits for all split panes and subagents inside the same tab befo
   })
   const controller = createAllDoneNotifyController(harness.orca, {
     setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async () => null
   })
   await controller.refresh()
 
@@ -723,6 +769,196 @@ test('tab scope waits for all split panes and subagents inside the same tab befo
   assert.equal(harness.notifications.length, 1)
   assert.match(harness.notifications[0].title, /^Tab done · Lead \+1/)
   assert.match(harness.notifications[0].body, /All 2 agents in this tab finished/)
+
+  controller.dispose()
+})
+
+test('extracts clean Orca-style summary from lastAssistantMessage and falls back to terminal.read', async () => {
+  assert.equal(
+    cleanSummaryText('**All 5 checks passed**\n`pnpm tc` ok | [PR](https://example.com)'),
+    'All 5 checks passed pnpm tc ok PR'
+  )
+
+  const richFromList = await fetchRichAgentContext({
+    panes: [
+      {
+        paneKey: 'structured-agent-session-abc:leaf1',
+        sessionId: 'abc',
+        agent: 'antigravity'
+      }
+    ],
+    orca: { host: { has: () => false } },
+    orcaCliPath: 'orca',
+    execFile: async () => ({
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          agents: [
+            {
+              orcaSessionId: 'abc',
+              kind: 'chat',
+              agent: 'antigravity',
+              repo: 'demo-app',
+              workspace: 'main',
+              paneKey: 'structured-agent-session-abc:leaf1',
+              title: 'Optimize prompt tokens',
+              lastAssistantMessage: '**Done!** Cut prompt tokens by 40% across all runs.',
+              updatedAt: 5000
+            }
+          ]
+        }
+      })
+    })
+  })
+  assert.equal(richFromList.summary, 'Done! Cut prompt tokens by 40% across all runs.')
+  assert.equal(richFromList.workspaceContext, 'demo-app / main')
+
+  const formatted = applyRichSummaryToNotification({
+    baseTitle: 'Tab done',
+    baseBody: 'fallback',
+    scope: 'tab',
+    workspaceName: 'main',
+    tabLabel: 'Optimize prompt tokens',
+    paneCount: 1,
+    rich: richFromList,
+    isZh: false
+  })
+  assert.equal(formatted.title, 'demo-app / main · Optimize prompt tokens')
+  assert.equal(formatted.subtitle, 'Antigravity finished')
+  assert.equal(formatted.body, 'Done! Cut prompt tokens by 40% across all runs.')
+
+  const richFromTerminal = await fetchRichAgentContext({
+    panes: [{ paneKey: 'tab-9:leaf9', terminalId: 'term-9', agent: 'claude' }],
+    orca: {
+      host: {
+        has: (m) => m === 'terminal.read',
+        call: async () => ({ lines: ['$ ', 'Build succeeded in 1.2s', 'All 12 tests passed'] })
+      }
+    },
+    orcaCliPath: 'orca',
+    execFile: async () => {
+      throw new Error('cli offline')
+    }
+  })
+  assert.equal(richFromTerminal.summary, 'Build succeeded in 1.2s · All 12 tests passed')
+})
+
+test('clickable macOS notifier invokes local callback to focus exact terminal tab or workspace', async () => {
+  const execCalls = []
+  const focused = []
+  const notifier = createDesktopNotifier({
+    platform: 'darwin',
+    terminalNotifierPath: '/opt/homebrew/bin/terminal-notifier',
+    execFile: async (cmd, args) => {
+      execCalls.push({ cmd, args })
+      return { stdout: '', stderr: '' }
+    },
+    onFocus: async (target) => {
+      focused.push(target)
+    }
+  })
+
+  try {
+    const res = await notifier.send({
+      title: 'repo / main · Claude',
+      subtitle: 'Claude Code finished',
+      body: 'Fixed the race condition and added regression tests.',
+      groupId: 'tab-1',
+      focusTarget: { workspaceId: 'ws-alpha', terminalId: 'term-42' },
+      deliveryMode: 'auto'
+    })
+    assert.equal(res.delivered, true)
+    assert.equal(res.transport, 'terminal-notifier')
+    assert.equal(execCalls.length, 1)
+
+    const executeIdx = execCalls[0].args.indexOf('-execute')
+    assert.ok(executeIdx >= 0)
+    const executeCmd = execCalls[0].args[executeIdx + 1]
+    const urlMatch = executeCmd.match(/http:\/\/127\.0\.0\.1:\d+\/focus\/[a-f0-9]+/)
+    assert.ok(urlMatch, `Expected callback URL in -execute: ${executeCmd}`)
+
+    const response = await fetch(urlMatch[0], { method: 'POST' })
+    assert.equal(response.status, 200)
+    // Allow microtask to flush onFocus handler.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(focused.map((t) => ({ workspaceId: t.workspaceId, terminalId: t.terminalId })), [
+      { workspaceId: 'ws-alpha', terminalId: 'term-42' }
+    ])
+  } finally {
+    notifier.dispose()
+  }
+})
+
+test('controller attaches rich assistant summary and routes focusTarget to terminal.focus / workspace.open', async () => {
+  const timers = createManualTimers()
+  const sent = []
+  const harness = createFakeOrca({
+    settings: { scope: 'tab', suppressWhenFocused: false },
+    agentsByWorkspace: {
+      'ws-alpha': [
+        { terminalId: 'term-7', paneKey: 'tab-7:11111111-1111-4111-8111-111111111111', title: 'Claude', state: 'working' }
+      ]
+    }
+  })
+  const controller = createAllDoneNotifyController(harness.orca, {
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchRichAgentContext: async () => ({
+      summary: 'Refactored auth middleware and verified 14 tests.',
+      title: 'Auth refactor',
+      agent: 'claude',
+      kind: 'terminal',
+      terminalId: 'term-7',
+      orcaSessionId: 'sess-7',
+      paneKey: 'tab-7:11111111-1111-4111-8111-111111111111',
+      workspaceContext: 'my-app / feature-auth'
+    }),
+    notifier: {
+      async send(payload) {
+        sent.push(payload)
+        return { delivered: true, transport: 'terminal-notifier' }
+      },
+      async activateOrcaApp() {},
+      dispose() {}
+    }
+  })
+  await controller.refresh()
+
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-7:11111111-1111-4111-8111-111111111111',
+    terminalId: 'term-7',
+    title: 'Claude',
+    state: 'working',
+    receivedAt: 1000
+  })
+  harness.setAgents('ws-alpha', [
+    { terminalId: 'term-7', paneKey: 'tab-7:11111111-1111-4111-8111-111111111111', title: 'Claude', state: 'done' }
+  ])
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-7:11111111-1111-4111-8111-111111111111',
+    terminalId: 'term-7',
+    title: 'Claude',
+    state: 'done',
+    receivedAt: 2000
+  })
+  await timers.flushAll()
+
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].title, 'my-app / feature-auth · Auth refactor')
+  assert.equal(sent[0].subtitle, 'Claude Code finished')
+  assert.equal(sent[0].body, 'Refactored auth middleware and verified 14 tests.')
+  assert.deepEqual(sent[0].focusTarget, { workspaceId: 'ws-alpha', terminalId: 'term-7' })
+
+  await controller.focusTarget({ workspaceId: 'ws-alpha', terminalId: 'term-7' })
+  await controller.focusTarget({ workspaceId: 'ws-alpha', terminalId: null })
+  assert.deepEqual(harness.focusCalls, [
+    { method: 'terminal.focus', params: { terminalId: 'term-7' } },
+    { method: 'workspace.open', params: { workspaceId: 'ws-alpha' } }
+  ])
 
   controller.dispose()
 })

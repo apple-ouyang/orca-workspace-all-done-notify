@@ -1,0 +1,186 @@
+import { execFile as execFileCallback } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import http from 'node:http'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFileCallback)
+const ORCA_MACOS_BUNDLE_ID = 'com.stablyai.orca'
+const MAX_STORED_TOKENS = 100
+
+export function resolveTerminalNotifierPath(options = {}) {
+  const platform = options.platform ?? process.platform
+  if (platform !== 'darwin') {
+    return null
+  }
+  const exists = options.existsSync ?? existsSync
+  const candidates = [
+    '/opt/homebrew/bin/terminal-notifier',
+    '/usr/local/bin/terminal-notifier'
+  ]
+  for (const candidate of candidates) {
+    if (exists(candidate)) {
+      return candidate
+    }
+  }
+  return null
+}
+
+export function createDesktopNotifier(options = {}) {
+  const orca = options.orca
+  const platform = options.platform ?? process.platform
+  const execFile = options.execFile ?? execFileAsync
+  const onFocus = options.onFocus ?? (async () => {})
+  const terminalNotifierPath =
+    options.terminalNotifierPath !== undefined
+      ? options.terminalNotifierPath
+      : resolveTerminalNotifierPath({ platform, existsSync: options.existsSync })
+
+  const targetsByToken = new Map()
+  let server = null
+  let serverPort = null
+  let startPromise = null
+  let disposed = false
+
+  function rememberFocusTarget(target) {
+    const token = randomBytes(16).toString('hex')
+    targetsByToken.set(token, { ...target, createdAt: Date.now() })
+    if (targetsByToken.size > MAX_STORED_TOKENS) {
+      const oldestKey = targetsByToken.keys().next().value
+      if (oldestKey) {
+        targetsByToken.delete(oldestKey)
+      }
+    }
+    return token
+  }
+
+  async function ensureCallbackServer() {
+    if (disposed || platform !== 'darwin' || !terminalNotifierPath) {
+      return null
+    }
+    if (serverPort !== null) {
+      return serverPort
+    }
+    if (startPromise) {
+      return startPromise
+    }
+    startPromise = new Promise((resolve) => {
+      const srv = http.createServer((req, res) => {
+        if (req.method !== 'POST' || !req.url?.startsWith('/focus/')) {
+          res.statusCode = 404
+          res.end('not found')
+          return
+        }
+        const token = req.url.slice('/focus/'.length).trim()
+        const target = targetsByToken.get(token)
+        if (!target) {
+          res.statusCode = 404
+          res.end('expired')
+          return
+        }
+        res.statusCode = 200
+        res.end('ok')
+        void onFocus(target).catch((err) => {
+          orca?.log?.(`[workspace-all-done-notify] focus failed: ${err?.message ?? String(err)}`)
+        })
+      })
+      srv.on('error', () => {
+        server = null
+        serverPort = null
+        resolve(null)
+      })
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address()
+        if (addr && typeof addr === 'object' && typeof addr.port === 'number') {
+          server = srv
+          serverPort = addr.port
+          srv.unref?.()
+          resolve(serverPort)
+        } else {
+          srv.close()
+          resolve(null)
+        }
+      })
+    }).finally(() => {
+      startPromise = null
+    })
+    return startPromise
+  }
+
+  async function activateOrcaApp() {
+    if (platform !== 'darwin') {
+      return
+    }
+    try {
+      await execFile('/usr/bin/open', ['-b', ORCA_MACOS_BUNDLE_ID], { timeout: 3_000 })
+    } catch {
+      // Ignore if Orca bundle is not installed under the default bundle ID.
+    }
+  }
+
+  async function send({ title, subtitle, body, groupId, focusTarget, deliveryMode = 'auto' }) {
+    const canUseTerminalNotifier =
+      platform === 'darwin' &&
+      Boolean(terminalNotifierPath) &&
+      deliveryMode !== 'orca'
+
+    if (canUseTerminalNotifier) {
+      try {
+        const port = focusTarget ? await ensureCallbackServer() : null
+        const args = ['-title', title, '-message', body || title, '-sound', 'default']
+        if (subtitle) {
+          args.push('-subtitle', subtitle)
+        }
+        if (groupId) {
+          args.push('-group', `orca-all-done:${groupId}`)
+        }
+        if (port !== null && focusTarget) {
+          const token = rememberFocusTarget(focusTarget)
+          const callbackUrl = `http://127.0.0.1:${port}/focus/${token}`
+          // Clicking triggers the local callback (which focuses the exact tab/workspace) and brings Orca forward.
+          args.push(
+            '-execute',
+            `/usr/bin/curl -fsS -m 2 -X POST '${callbackUrl}' >/dev/null 2>&1; /usr/bin/open -b '${ORCA_MACOS_BUNDLE_ID}' >/dev/null 2>&1`
+          )
+        } else {
+          args.push('-activate', ORCA_MACOS_BUNDLE_ID)
+        }
+        await execFile(terminalNotifierPath, args, { timeout: 5_000 })
+        return { delivered: true, transport: 'terminal-notifier' }
+      } catch (error) {
+        orca?.log?.(
+          `[workspace-all-done-notify] terminal-notifier failed, falling back to Orca notifications.show: ${error?.message ?? String(error)}`
+        )
+      }
+    }
+
+    const combinedBody = subtitle && body && !body.startsWith(subtitle) ? `${subtitle} — ${body}` : body
+    const result = await orca.host.call('notifications.show', {
+      title: title.slice(0, 120),
+      body: combinedBody ? combinedBody.slice(0, 1000) : undefined
+    })
+    return { delivered: Boolean(result?.delivered), transport: 'orca' }
+  }
+
+  function dispose() {
+    disposed = true
+    targetsByToken.clear()
+    if (server) {
+      try {
+        server.close()
+      } catch {
+        // Ignore close errors.
+      }
+      server = null
+      serverPort = null
+    }
+  }
+
+  return {
+    send,
+    activateOrcaApp,
+    hasTerminalNotifier: () => Boolean(terminalNotifierPath),
+    getCallbackPort: () => serverPort,
+    dispose
+  }
+}

@@ -18,12 +18,14 @@ export function normalizeConfig(raw = {}) {
     typeof raw.settleDelaySeconds === 'number' && Number.isFinite(raw.settleDelaySeconds)
       ? Math.min(30, Math.max(0, Math.round(raw.settleDelaySeconds)))
       : DEFAULT_SETTLE_DELAY_SECONDS
+  const deliveryMode = raw.deliveryMode === 'orca' ? 'orca' : 'auto'
   return {
     uiLanguage,
     scope,
     settleDelaySeconds,
     notifyOnAttention: raw.notifyOnAttention !== false,
     suppressWhenFocused: raw.suppressWhenFocused !== false,
+    deliveryMode,
     paused: raw.paused === true
   }
 }
@@ -644,6 +646,8 @@ export function createWorkspaceCompletionTracker(options = {}) {
             workspaceId,
             workspaceName: formatWorkspaceLabel(ws),
             paneKey: payload.paneKey,
+            terminalId: paneRecord.terminalId,
+            sessionId: paneRecord.sessionId,
             paneTitle: paneRecord.title,
             state: nextState
           }
@@ -762,6 +766,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
         workspaceId: ws.id,
         workspaceName: workspaceLabel,
         tabLabel,
+        panes,
         paneCount: Math.max(1, panes.length),
         suppressed,
         ...msg
@@ -802,6 +807,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
         targetKey,
         workspaceId: null,
         workspaceName: isZh ? '全部工作区' : 'All workspaces',
+        panes,
         paneCount: Math.max(1, panes.length),
         suppressed: false,
         ...msg
@@ -838,6 +844,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
       targetKey,
       workspaceId: ws.id,
       workspaceName: workspaceLabel,
+      panes,
       paneCount: Math.max(1, panes.length),
       suppressed,
       ...msg

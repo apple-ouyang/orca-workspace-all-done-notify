@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "workspace-all-done-notify",
   "name": "Workspace All-Done Notify",
-  "version": "1.1.0",
-  "description": "Batch agent completion notifications per tab (default), per workspace, or globally: wait until every agent, split pane, and subagent finishes before notifying, while alerting immediately when input is needed.",
+  "version": "1.2.0",
+  "description": "Batch agent completion notifications per tab (default), per workspace, or globally — with last assistant message summary and click-to-focus routing into Orca.",
   "author": {
     "name": "apple-ouyang",
     "url": "https://github.com/apple-ouyang"
@@ -129,6 +129,21 @@
         "default": true
       },
       {
+        "key": "deliveryMode",
+        "title": "Notification delivery",
+        "description": "Auto uses clickable macOS notifications (via terminal-notifier when installed) to jump back to the Orca tab/workspace on click, with Orca's built-in notification API as fallback.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "orca"
+        ],
+        "enumLabels": [
+          "Auto (clickable macOS + fallback)",
+          "Orca built-in only"
+        ]
+      },
+      {
         "key": "paused",
         "title": "Pause notifications",
         "description": "Temporarily mute all notifications from this plugin without disabling status tracking.",
@@ -143,6 +158,12 @@
     },
     {
       "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:read"
     },
     {
       "kind": "notifications:show"

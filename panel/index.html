@@ -200,6 +200,12 @@
         border: 1px solid var(--orca-border, rgba(148, 163, 184, 0.14));
         margin-bottom: 5px;
       }
+      .clickable {
+        cursor: pointer;
+      }
+      .clickable:hover {
+        border-color: var(--orca-ring, rgba(96, 165, 250, 0.5));
+      }
       .history-meta {
         display: flex;
         justify-content: space-between;
@@ -336,7 +342,7 @@
                     </div>`
                   })
                   .join('')
-                return `<div class="card">
+                return `<div class="card clickable" data-focus-ws="${escapeHtml(ws.id)}">
                   <div class="card-top">
                     <div class="ws-name">
                       <span class="dot dot-${escapeHtml(ws.aggregateState)}"></span>
@@ -354,8 +360,13 @@
           ? history
               .map((item) => {
                 const statusLabel = t.statuses[item.status] || item.status
-                return `<div class="history-row">
+                const canJump = Boolean(item.workspaceId || item.terminalId)
+                const attrs = canJump
+                  ? ` class="history-row clickable" data-focus-ws="${escapeHtml(item.workspaceId || '')}" data-focus-term="${escapeHtml(item.terminalId || '')}"`
+                  : ' class="history-row"'
+                return `<div${attrs}>
                   <div><strong>${escapeHtml(item.title)}</strong></div>
+                  ${item.subtitle ? `<div style="color:var(--orca-muted-foreground,#9ca3af);font-size:10px">${escapeHtml(item.subtitle)}</div>` : ''}
                   <div>${escapeHtml(item.body || '')}</div>
                   <div class="history-meta">
                     <span>${escapeHtml(statusLabel)}</span>
@@ -419,6 +430,15 @@
         })
         document.getElementById('btn-clear')?.addEventListener('click', () => {
           void callWorker('state.clearHistory')
+        })
+        document.querySelectorAll('[data-focus-ws], [data-focus-term]').forEach((el) => {
+          el.addEventListener('click', () => {
+            const workspaceId = el.getAttribute('data-focus-ws') || null
+            const terminalId = el.getAttribute('data-focus-term') || null
+            if (workspaceId || terminalId) {
+              void callWorker('state.focus', { workspaceId, terminalId })
+            }
+          })
         })
       }
 
