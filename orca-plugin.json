@@ -1,0 +1,152 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "workspace-all-done-notify",
+  "name": "Workspace All-Done Notify",
+  "version": "1.0.0",
+  "description": "Batch agent completion notifications per workspace (or globally): wait until every agent and subagent in a workspace finishes before notifying, while still alerting immediately when any agent needs input.",
+  "author": {
+    "name": "apple-ouyang",
+    "url": "https://github.com/apple-ouyang"
+  },
+  "repository": "https://github.com/apple-ouyang/orca-workspace-all-done-notify",
+  "homepage": "https://github.com/apple-ouyang/orca-workspace-all-done-notify",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Workspace All-Done Notify plugin panel for Orca showing batched workspace completion status and notification history"
+  },
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "pluginApi": 1,
+  "main": "index.mjs",
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "all-done-pill",
+        "text": "Notify: Ready",
+        "icon": "bell",
+        "tone": "neutral",
+        "tooltip": "Workspace All-Done Notify status. Click to refresh.",
+        "command": "refresh"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "panels": [
+      {
+        "id": "all-done-panel",
+        "title": "All-Done Notify",
+        "icon": "bell",
+        "entry": "panel/index.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "refresh",
+        "title": "Refresh Workspace Notify Status",
+        "when": "global"
+      },
+      {
+        "id": "togglePause",
+        "title": "Pause or Resume All-Done Notifications",
+        "when": "global"
+      },
+      {
+        "id": "testNotification",
+        "title": "Send Test All-Done Notification",
+        "when": "global"
+      }
+    ],
+    "settings": [
+      {
+        "key": "uiLanguage",
+        "title": "Interface language",
+        "description": "Language for the sidebar panel and notifications. Follow Orca uses Orca's UI locale automatically.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "en",
+          "zh-CN"
+        ],
+        "enumLabels": [
+          "Follow Orca",
+          "English",
+          "简体中文"
+        ]
+      },
+      {
+        "key": "scope",
+        "title": "Completion scope",
+        "description": "Notify once every agent in the same workspace finishes, or wait until every workspace across Orca is done.",
+        "type": "string",
+        "default": "workspace",
+        "enum": [
+          "workspace",
+          "global"
+        ],
+        "enumLabels": [
+          "Per workspace (recommended)",
+          "All workspaces (global)"
+        ]
+      },
+      {
+        "key": "settleDelaySeconds",
+        "title": "Settle grace period (seconds)",
+        "description": "Wait briefly after the last agent finishes before notifying, in case a follow-up turn or subagent starts immediately.",
+        "type": "integer",
+        "default": 3,
+        "minimum": 0,
+        "maximum": 30
+      },
+      {
+        "key": "notifyOnAttention",
+        "title": "Alert immediately when input is needed",
+        "description": "Send an immediate notification when an agent is blocked or waiting for approval so the workspace does not stall silently.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "suppressWhenFocused",
+        "title": "Suppress for focused workspace",
+        "description": "Skip completion notifications when the finished workspace is currently focused in Orca.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "paused",
+        "title": "Pause notifications",
+        "description": "Temporarily mute all notifications from this plugin without disabling status tracking.",
+        "type": "boolean",
+        "default": false
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

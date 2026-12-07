@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>All-Done Notify</title>
+    <style>
+      :root {
+        --good: #34d399;
+        --warn: #fbbf24;
+        --bad: #f87171;
+        --accent-dot: #60a5fa;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --good: #16a34a;
+          --warn: #d97706;
+          --bad: #dc2626;
+          --accent-dot: #2563eb;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 12px;
+        font-family: var(--orca-font-sans, system-ui, -apple-system, sans-serif);
+        font-size: 12px;
+        line-height: 1.45;
+        color: var(--orca-foreground, #e5e7eb);
+        background: var(--orca-background, transparent);
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .title {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .subtitle {
+        margin: 2px 0 0;
+        font-size: 11px;
+        color: var(--orca-muted-foreground, #9ca3af);
+      }
+      .actions {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+      }
+      .btn {
+        appearance: none;
+        border: 1px solid var(--orca-border, rgba(148, 163, 184, 0.24));
+        background: var(--orca-secondary, rgba(148, 163, 184, 0.1));
+        color: var(--orca-foreground, inherit);
+        border-radius: var(--orca-radius, 6px);
+        padding: 4px 10px;
+        font: inherit;
+        font-size: 11px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .btn:hover:not(:disabled) {
+        background: var(--orca-accent, rgba(148, 163, 184, 0.2));
+      }
+      .tip {
+        background: var(--orca-card, rgba(148, 163, 184, 0.08));
+        border: 1px solid var(--orca-border, rgba(148, 163, 184, 0.2));
+        border-radius: var(--orca-radius, 6px);
+        padding: 8px 10px;
+        font-size: 11px;
+        color: var(--orca-muted-foreground, #9ca3af);
+        margin-bottom: 10px;
+      }
+      .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+      .kpi {
+        background: var(--orca-card, rgba(148, 163, 184, 0.06));
+        border: 1px solid var(--orca-border, rgba(148, 163, 184, 0.18));
+        border-radius: var(--orca-radius, 6px);
+        padding: 7px 8px;
+      }
+      .kpi-label {
+        font-size: 10px;
+        color: var(--orca-muted-foreground, #9ca3af);
+      }
+      .kpi-value {
+        margin-top: 2px;
+        font-family: var(--orca-font-mono, ui-monospace, monospace);
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .section-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--orca-muted-foreground, #9ca3af);
+        margin: 12px 0 6px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      .card {
+        background: var(--orca-card, rgba(148, 163, 184, 0.06));
+        border: 1px solid var(--orca-border, rgba(148, 163, 184, 0.18));
+        border-radius: var(--orca-radius, 6px);
+        padding: 8px 10px;
+        margin-bottom: 6px;
+      }
+      .card-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .ws-name {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 600;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        flex-shrink: 0;
+      }
+      .dot-working {
+        background: var(--warn);
+      }
+      .dot-attention {
+        background: var(--bad);
+      }
+      .dot-settling {
+        background: var(--accent-dot);
+      }
+      .dot-done {
+        background: var(--good);
+      }
+      .dot-idle {
+        background: rgba(148, 163, 184, 0.5);
+      }
+      .badge {
+        font-size: 10px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        border: 1px solid var(--orca-border, rgba(148, 163, 184, 0.24));
+        color: var(--orca-muted-foreground, #9ca3af);
+        white-space: nowrap;
+      }
+      .pane-list {
+        margin-top: 6px;
+        padding-top: 6px;
+        border-top: 1px solid var(--orca-border, rgba(148, 163, 184, 0.14));
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .pane-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11px;
+        color: var(--orca-muted-foreground, #9ca3af);
+      }
+      .pane-title {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .empty {
+        text-align: center;
+        padding: 16px 8px;
+        font-size: 11px;
+        color: var(--orca-muted-foreground, #9ca3af);
+        border: 1px dashed var(--orca-border, rgba(148, 163, 184, 0.2));
+        border-radius: var(--orca-radius, 6px);
+      }
+      .history-row {
+        font-size: 11px;
+        padding: 6px 8px;
+        border-radius: var(--orca-radius, 6px);
+        background: var(--orca-card, rgba(148, 163, 184, 0.05));
+        border: 1px solid var(--orca-border, rgba(148, 163, 184, 0.14));
+        margin-bottom: 5px;
+      }
+      .history-meta {
+        display: flex;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 10px;
+        color: var(--orca-muted-foreground, #9ca3af);
+        margin-top: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      const I18N = {
+        en: {
+          title: 'Workspace All-Done Notify',
+          subtitleWorkspace: 'Notifies once every agent in a workspace finishes',
+          subtitleGlobal: 'Notifies once every agent across all workspaces finishes',
+          pause: 'Pause',
+          resume: 'Resume',
+          refresh: 'Refresh',
+          test: 'Test',
+          clear: 'Clear',
+          tip: 'Tip: turn off Orca Settings → Notifications → Agent Task Complete to avoid duplicate per-agent alerts.',
+          running: 'Running',
+          attention: 'Needs Input',
+          pending: 'Settling',
+          workspaces: 'Tracked Workspaces',
+          history: 'Recent Notifications',
+          emptyWorkspaces: 'No active or completed agent workspaces tracked yet.',
+          emptyHistory: 'No notifications sent yet.',
+          states: {
+            working: 'Working',
+            attention: 'Needs input',
+            settling: 'Settling…',
+            done: 'All done',
+            idle: 'Idle',
+            blocked: 'Blocked',
+            waiting: 'Waiting'
+          },
+          statuses: {
+            delivered: 'Delivered',
+            'suppressed-focused': 'Skipped (focused)',
+            paused: 'Paused',
+            skipped: 'Skipped',
+            failed: 'Failed'
+          }
+        },
+        'zh-CN': {
+          title: '工作区聚合完成通知',
+          subtitleWorkspace: '同一工作区下所有 Agent（含子任务）都完成后再发通知',
+          subtitleGlobal: '所有工作区的全部 Agent 都完成后统一发通知',
+          pause: '暂停通知',
+          resume: '恢复通知',
+          refresh: '刷新',
+          test: '测试通知',
+          clear: '清空',
+          tip: '提示：建议在 Orca 设置 → Notifications 中关闭原生 Agent Task Complete，避免单个任务提前弹通知。',
+          running: '运行中',
+          attention: '待处理',
+          pending: '缓冲确认',
+          workspaces: '工作区状态',
+          history: '最近通知记录',
+          emptyWorkspaces: '暂无已跟踪的 Agent 工作区。',
+          emptyHistory: '尚未发送通知。',
+          states: {
+            working: '运行中',
+            attention: '等待输入',
+            settling: '确认中…',
+            done: '全部完成',
+            idle: '空闲',
+            blocked: '需授权',
+            waiting: '待回复'
+          },
+          statuses: {
+            delivered: '已发送',
+            'suppressed-focused': '当前聚焦已静默',
+            paused: '已暂停',
+            skipped: '已跳过',
+            failed: '发送失败'
+          }
+        }
+      }
+
+      let currentSnapshot = null
+
+      function pickLang(snapshot) {
+        const pref = snapshot?.config?.uiLanguage ?? 'auto'
+        if (pref === 'zh-CN') return 'zh-CN'
+        if (pref === 'en') return 'en'
+        const locale = (window.orca?.locale || navigator.language || '').toLowerCase()
+        return locale.startsWith('zh') ? 'zh-CN' : 'en'
+      }
+
+      function escapeHtml(value) {
+        return String(value ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+      }
+
+      function formatTime(ts) {
+        if (!ts) return ''
+        try {
+          return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        } catch {
+          return ''
+        }
+      }
+
+      function render(snapshot) {
+        currentSnapshot = snapshot
+        const lang = pickLang(snapshot)
+        const t = I18N[lang]
+        const config = snapshot?.config ?? {}
+        const summary = snapshot?.summary ?? { totalWorking: 0, totalAttention: 0, pendingNotifications: 0 }
+        const workspaces = snapshot?.workspaces ?? []
+        const history = snapshot?.history ?? []
+
+        const wsHtml = workspaces.length
+          ? workspaces
+              .map((ws) => {
+                const stateLabel = t.states[ws.aggregateState] || ws.aggregateState
+                const panesHtml = (ws.panes || [])
+                  .map((p) => {
+                    const pState = t.states[p.state] || p.state
+                    const pName = p.title || p.agent || p.paneKey
+                    return `<div class="pane-row">
+                      <span class="pane-title">${escapeHtml(pName)}</span>
+                      <span>${escapeHtml(pState)}</span>
+                    </div>`
+                  })
+                  .join('')
+                return `<div class="card">
+                  <div class="card-top">
+                    <div class="ws-name">
+                      <span class="dot dot-${escapeHtml(ws.aggregateState)}"></span>
+                      <span>${escapeHtml(ws.name)}</span>
+                    </div>
+                    <span class="badge">${escapeHtml(stateLabel)}</span>
+                  </div>
+                  ${panesHtml ? `<div class="pane-list">${panesHtml}</div>` : ''}
+                </div>`
+              })
+              .join('')
+          : `<div class="empty">${escapeHtml(t.emptyWorkspaces)}</div>`
+
+        const historyHtml = history.length
+          ? history
+              .map((item) => {
+                const statusLabel = t.statuses[item.status] || item.status
+                return `<div class="history-row">
+                  <div><strong>${escapeHtml(item.title)}</strong></div>
+                  <div>${escapeHtml(item.body || '')}</div>
+                  <div class="history-meta">
+                    <span>${escapeHtml(statusLabel)}</span>
+                    <span>${escapeHtml(formatTime(item.timestamp))}</span>
+                  </div>
+                </div>`
+              })
+              .join('')
+          : `<div class="empty">${escapeHtml(t.emptyHistory)}</div>`
+
+        document.getElementById('root').innerHTML = `
+          <div class="header">
+            <div>
+              <h1 class="title">${escapeHtml(t.title)}</h1>
+              <div class="subtitle">${escapeHtml(config.scope === 'global' ? t.subtitleGlobal : t.subtitleWorkspace)}</div>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="btn" id="btn-pause">${escapeHtml(config.paused ? t.resume : t.pause)}</button>
+            <button class="btn" id="btn-refresh">${escapeHtml(t.refresh)}</button>
+            <button class="btn" id="btn-test">${escapeHtml(t.test)}</button>
+          </div>
+          <div class="tip">${escapeHtml(t.tip)}</div>
+          <div class="kpi-grid">
+            <div class="kpi">
+              <div class="kpi-label">${escapeHtml(t.running)}</div>
+              <div class="kpi-value">${summary.totalWorking}</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">${escapeHtml(t.attention)}</div>
+              <div class="kpi-value">${summary.totalAttention}</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">${escapeHtml(t.pending)}</div>
+              <div class="kpi-value">${summary.pendingNotifications}</div>
+            </div>
+          </div>
+          <div class="section-title"><span>${escapeHtml(t.workspaces)}</span></div>
+          ${wsHtml}
+          <div class="section-title">
+            <span>${escapeHtml(t.history)}</span>
+            ${history.length ? `<button class="btn" id="btn-clear">${escapeHtml(t.clear)}</button>` : ''}
+          </div>
+          ${historyHtml}
+        `
+
+        document.getElementById('btn-pause')?.addEventListener('click', () => {
+          void callWorker('state.togglePause')
+        })
+        document.getElementById('btn-refresh')?.addEventListener('click', () => {
+          void callWorker('state.refresh', { locale: window.orca?.locale || navigator.language })
+        })
+        document.getElementById('btn-test')?.addEventListener('click', () => {
+          void callWorker('state.testNotify')
+        })
+        document.getElementById('btn-clear')?.addEventListener('click', () => {
+          void callWorker('state.clearHistory')
+        })
+      }
+
+      async function callWorker(method, payload) {
+        if (!window.orca?.plugin?.request) return
+        try {
+          const next = await window.orca.plugin.request(method, payload, { timeoutMs: 15000 })
+          if (next && typeof next === 'object' && 'summary' in next) {
+            render(next)
+          }
+        } catch {
+          // Ignore transient errors while worker restarts.
+        }
+      }
+
+      if (window.orca?.plugin?.on) {
+        window.orca.plugin.on('state.updated', (snapshot) => {
+          render(snapshot)
+        })
+      }
+
+      void callWorker('state.get', { locale: window.orca?.locale || navigator.language })
+    </script>
+  </body>
+</html>
