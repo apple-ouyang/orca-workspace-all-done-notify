@@ -5,11 +5,12 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 ## Features
 
 - **Per-tab all-done batching (default)** — Tracks every split pane and child/subagent inside each tab independently: Tab 1 notifies as soon as all of Tab 1's agents settle into `done`, without being blocked by Tab 2 in the same workspace.
+- **Manual-only completion filter (default on)** — Silences completion alerts from AI-dispatched orchestration workers, CLI/automation-created worktrees, and Bot workspaces, while still alerting immediately if any of them gets `blocked` or `waiting` for approval.
 - **Optional workspace & global modes** — Switch `Completion scope` to `Per workspace` or `All workspaces (global)` if you want broader aggregation.
 - **Settle grace period** — Configurable 0–30 second grace window (default 3 s) cancels the pending notification if a follow-up turn or subagent starts immediately.
 - **Immediate input alerts** — Still notifies right away when any agent enters `blocked` or `waiting` for approval/input, so a workspace never stalls silently.
 - **Authoritative double-check** — Before firing, re-checks Orca's `agents.list` / `workspace.list` status so pre-existing agents started before plugin activation are never missed.
-- **Orca-style assistant summary** — Automatically extracts the agent's latest reply (`lastAssistantMessage` via `orca agent list` / `orca agent read`, with `terminal.read` fallback) so every notification shows what the agent actually finished.
+- **Orca-style assistant summary & tab-first titles** — Automatically extracts the agent's latest reply (`lastAssistantMessage` via `orca worktree ps` / `orca agent read`, with `terminal.read` fallback) and puts the Tab title on the left (`<Tab Title> · <repo / workspace>`) so macOS banners never clip what finished.
 - **Click-to-focus routing (macOS + panel)** — When [`terminal-notifier`](https://github.com/julienXX/terminal-notifier) is installed on macOS, clicking a notification brings Orca to the front and focuses the exact terminal tab/pane (`terminal.focus`) or workspace (`workspace.open`, supporting both Git worktrees and folder workspaces). Falls back automatically to Orca's built-in `notifications.show` on other platforms.
 - **Status bar & bilingual sidebar panel** — Live count of running/attention agents, clickable workspace & notification history cards, and one-click Pause/Resume (`en` and `zh-CN`, following Orca's locale).
 
@@ -28,6 +29,7 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 | `uiLanguage` | `auto` | Panel and notification language (`auto`, `en`, `zh-CN`). |
 | `scope` | `tab` | `tab` notifies per tab (all split panes + subagents in that tab); `workspace` waits per workspace; `global` waits for all workspaces. |
 | `settleDelaySeconds` | `3` | Grace window (0–30 s) before sending the batched completion alert. |
+| `manualOnly` | `true` | Skip completion alerts for AI-dispatched workers, CLI/automation worktrees, and Bot workspaces (blocked/waiting alerts still fire). |
 | `notifyOnAttention` | `true` | Immediately notify when an agent is `blocked` or `waiting` for input. |
 | `suppressWhenFocused` | `true` | Skip completion alerts for the currently focused workspace. |
 | `deliveryMode` | `auto` | `auto` uses clickable macOS notifications via `terminal-notifier` when installed (with fallback to Orca built-in); `orca` always uses Orca built-in `notifications.show`. |

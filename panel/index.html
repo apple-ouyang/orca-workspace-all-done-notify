@@ -227,6 +227,8 @@
           subtitleGlobal: 'Notifies once every agent across all workspaces finishes',
           pause: 'Pause',
           resume: 'Resume',
+          manualOnlyOn: 'Manual only: ON',
+          manualOnlyOff: 'Manual only: OFF',
           refresh: 'Refresh',
           test: 'Test',
           clear: 'Clear',
@@ -250,6 +252,7 @@
           statuses: {
             delivered: 'Delivered',
             'suppressed-focused': 'Skipped (focused)',
+            'suppressed-ai': 'Skipped (AI / Bot)',
             paused: 'Paused',
             skipped: 'Skipped',
             failed: 'Failed'
@@ -262,6 +265,8 @@
           subtitleGlobal: '所有工作区的全部 Agent 都完成后统一发通知',
           pause: '暂停通知',
           resume: '恢复通知',
+          manualOnlyOn: '仅手动窗口: 开',
+          manualOnlyOff: '仅手动窗口: 关',
           refresh: '刷新',
           test: '测试通知',
           clear: '清空',
@@ -285,6 +290,7 @@
           statuses: {
             delivered: '已发送',
             'suppressed-focused': '当前聚焦已静默',
+            'suppressed-ai': 'AI/Bot 窗口已静默',
             paused: '已暂停',
             skipped: '已跳过',
             failed: '发送失败'
@@ -392,6 +398,7 @@
           </div>
           <div class="actions">
             <button class="btn" id="btn-pause">${escapeHtml(config.paused ? t.resume : t.pause)}</button>
+            <button class="btn" id="btn-manual-only">${escapeHtml(config.manualOnly !== false ? t.manualOnlyOn : t.manualOnlyOff)}</button>
             <button class="btn" id="btn-refresh">${escapeHtml(t.refresh)}</button>
             <button class="btn" id="btn-test">${escapeHtml(t.test)}</button>
           </div>
@@ -421,6 +428,9 @@
 
         document.getElementById('btn-pause')?.addEventListener('click', () => {
           void callWorker('state.togglePause')
+        })
+        document.getElementById('btn-manual-only')?.addEventListener('click', () => {
+          void callWorker('state.toggleManualOnly')
         })
         document.getElementById('btn-refresh')?.addEventListener('click', () => {
           void callWorker('state.refresh', { locale: window.orca?.locale || navigator.language })

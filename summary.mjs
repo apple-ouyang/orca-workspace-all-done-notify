@@ -61,6 +61,7 @@ export function cleanSummaryText(raw, maxLength = SUMMARY_MAX_LENGTH) {
   const plain = raw
     .replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/```[a-zA-Z0-9_-]*/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
@@ -159,8 +160,118 @@ function matchesPane(agentRow, pane) {
   return false
 }
 
+function stripRefsHeads(branch) {
+  if (typeof branch !== 'string') {
+    return ''
+  }
+  return branch.replace(/^refs\/heads\//, '').trim()
+}
+
+function classifyWorktreeAutoReason(worktree) {
+  if (!worktree || typeof worktree !== 'object') {
+    return null
+  }
+  if (worktree.botHome === true || (typeof worktree.bot === 'string' && worktree.bot.trim().length > 0)) {
+    return 'bot-workspace'
+  }
+  if (worktree.automationCreated === true) {
+    return 'automation-worktree'
+  }
+  if (worktree.cliCreated === true) {
+    return 'cli-worktree'
+  }
+  return null
+}
+
+function classifyAgentAutoReason(agentRow, worktreeReason = null) {
+  if (agentRow && typeof agentRow === 'object') {
+    if (
+      (typeof agentRow.parentPaneKey === 'string' && agentRow.parentPaneKey.trim().length > 0) ||
+      (typeof agentRow.taskTitle === 'string' && agentRow.taskTitle.trim().length > 0)
+    ) {
+      return 'dispatched-worker'
+    }
+  }
+  return worktreeReason
+}
+
+function normalizeWorktreePsRows(parsed) {
+  const worktrees = parsed?.result?.worktrees ?? parsed?.worktrees
+  if (!Array.isArray(worktrees)) {
+    return null
+  }
+  const agentRows = []
+  const worktreeById = new Map()
+  for (const wt of worktrees) {
+    if (!wt || typeof wt !== 'object') {
+      continue
+    }
+    const worktreeId = wt.worktreeId ?? wt.id ?? null
+    const repo = typeof wt.repo === 'string' ? wt.repo.trim() : null
+    const workspace =
+      (typeof wt.displayName === 'string' && wt.displayName.trim()) ||
+      stripRefsHeads(wt.branch) ||
+      worktreeId ||
+      null
+    const worktreeAutoReason = classifyWorktreeAutoReason(wt)
+    const wtInfo = {
+      worktreeId,
+      repo,
+      workspace,
+      autoReason: worktreeAutoReason
+    }
+    if (worktreeId) {
+      worktreeById.set(worktreeId, wtInfo)
+    }
+    if (typeof wt.path === 'string' && wt.path.trim()) {
+      worktreeById.set(wt.path.trim(), wtInfo)
+    }
+    const agents = Array.isArray(wt.agents) ? wt.agents : []
+    for (const agent of agents) {
+      if (!agent || typeof agent !== 'object') {
+        continue
+      }
+      agentRows.push({
+        paneKey: agent.paneKey ?? null,
+        orcaSessionId: agent.orcaSessionId ?? null,
+        terminalId: agent.terminalId ?? null,
+        agent: agent.agentType ?? agent.agent ?? null,
+        kind: agent.kind ?? (agent.terminalId ? 'terminal' : 'chat'),
+        title: agent.displayName || agent.conversationName || agent.title || null,
+        lastAssistantMessage: agent.lastAssistantMessage ?? null,
+        updatedAt: agent.updatedAt ?? 0,
+        parentPaneKey: agent.parentPaneKey ?? null,
+        taskTitle: agent.taskTitle ?? null,
+        repo,
+        workspace,
+        worktreeId,
+        autoReason: classifyAgentAutoReason(agent, worktreeAutoReason)
+      })
+    }
+  }
+  return { agentRows, worktreeById }
+}
+
+function findWorktreeInfo(worktreeById, workspaceId) {
+  if (!worktreeById || !workspaceId) {
+    return null
+  }
+  if (worktreeById.has(workspaceId)) {
+    return worktreeById.get(workspaceId)
+  }
+  const sep = workspaceId.indexOf('::')
+  if (sep > 0) {
+    const pathPart = workspaceId.slice(sep + 2)
+    if (worktreeById.has(pathPart)) {
+      return worktreeById.get(pathPart)
+    }
+  }
+  return null
+}
+
 export async function fetchRichAgentContext({
   panes,
+  workspaceId = null,
   orca,
   execFile = execFileAsync,
   orcaCliPath = null
@@ -168,31 +279,75 @@ export async function fetchRichAgentContext({
   const cli = orcaCliPath ?? resolveOrcaCliPath()
   const paneList = Array.isArray(panes) ? panes : []
   let agentRows = []
+  let worktreeById = null
 
   try {
-    const { stdout } = await execFile(cli, ['agent', 'list', '--json'], {
+    const { stdout } = await execFile(cli, ['worktree', 'ps', '--json'], {
       timeout: CLI_TIMEOUT_MS,
-      maxBuffer: 4 * 1024 * 1024
+      maxBuffer: 8 * 1024 * 1024
     })
     const parsed = JSON.parse(stdout)
-    if (Array.isArray(parsed?.result?.agents)) {
+    const fromPs = normalizeWorktreePsRows(parsed)
+    if (fromPs) {
+      agentRows = fromPs.agentRows
+      worktreeById = fromPs.worktreeById
+    } else if (Array.isArray(parsed?.result?.agents)) {
       agentRows = parsed.result.agents
     }
   } catch {
-    // CLI unavailable or timed out: continue with terminal.read fallback.
-  }
-
-  const matched = []
-  for (const pane of paneList) {
-    const row = agentRows.find((candidate) => matchesPane(candidate, pane))
-    if (row) {
-      matched.push({ pane, row })
+    // Fall back to `orca agent list --json` on older CLI builds.
+    try {
+      const { stdout } = await execFile(cli, ['agent', 'list', '--json'], {
+        timeout: CLI_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024
+      })
+      const parsed = JSON.parse(stdout)
+      if (Array.isArray(parsed?.result?.agents)) {
+        agentRows = parsed.result.agents
+      }
+    } catch {
+      // CLI unavailable or timed out: continue with terminal.read fallback.
     }
   }
 
-  // Pick the most recently updated matched pane as the primary summary & focus target.
-  matched.sort((a, b) => (b.row.updatedAt ?? 0) - (a.row.updatedAt ?? 0))
+  const worktreeInfo = findWorktreeInfo(worktreeById, workspaceId)
+  const matched = []
+  const paneReasons = []
+  for (const pane of paneList) {
+    const row = agentRows.find((candidate) => matchesPane(candidate, pane))
+    const autoReason =
+      row?.autoReason ??
+      (pane.isDispatchedTask ? 'dispatched-worker' : null) ??
+      worktreeInfo?.autoReason ??
+      null
+    paneReasons.push({ pane, row: row ?? null, autoReason })
+    if (row) {
+      matched.push({ pane, row, autoReason })
+    }
+  }
+
+  // When a batch contains both manual and AI-spawned panes, prefer manual panes for summary.
+  matched.sort((a, b) => {
+    const aAuto = a.autoReason ? 1 : 0
+    const bAuto = b.autoReason ? 1 : 0
+    if (aAuto !== bAuto) {
+      return aAuto - bAuto
+    }
+    return (b.row.updatedAt ?? 0) - (a.row.updatedAt ?? 0)
+  })
   const primary = matched[0] ?? null
+
+  let allNonManual = false
+  let nonManualReason = null
+  if (paneReasons.length > 0) {
+    allNonManual = paneReasons.every((entry) => entry.autoReason !== null)
+    if (allNonManual) {
+      nonManualReason = paneReasons[0].autoReason
+    }
+  } else if (worktreeInfo?.autoReason) {
+    allNonManual = true
+    nonManualReason = worktreeInfo.autoReason
+  }
 
   let summary = ''
   if (primary?.row?.lastAssistantMessage) {
@@ -203,7 +358,7 @@ export async function fetchRichAgentContext({
     primary?.row?.orcaSessionId ??
     paneList.find((p) => p.sessionId)?.sessionId ??
     null
-  if (!summary && primarySessionId) {
+  if (!summary && !allNonManual && primarySessionId) {
     try {
       const { stdout } = await execFile(
         cli,
@@ -220,7 +375,7 @@ export async function fetchRichAgentContext({
     primary?.row?.terminalId ??
     paneList.find((p) => p.terminalId)?.terminalId ??
     null
-  if (!summary && primaryTerminalId && orca?.host?.has?.('terminal.read')) {
+  if (!summary && !allNonManual && primaryTerminalId && orca?.host?.has?.('terminal.read')) {
     try {
       const res = await orca.host.call('terminal.read', {
         terminalId: primaryTerminalId,
@@ -232,8 +387,8 @@ export async function fetchRichAgentContext({
     }
   }
 
-  const repo = primary?.row?.repo ?? null
-  const workspace = primary?.row?.workspace ?? null
+  const repo = primary?.row?.repo ?? worktreeInfo?.repo ?? null
+  const workspace = primary?.row?.workspace ?? worktreeInfo?.workspace ?? null
   const workspaceContext =
     repo && workspace && repo !== workspace
       ? `${repo} / ${workspace}`
@@ -247,7 +402,9 @@ export async function fetchRichAgentContext({
     terminalId: primaryTerminalId,
     orcaSessionId: primarySessionId,
     paneKey: primary?.row?.paneKey ?? paneList[0]?.paneKey ?? null,
-    workspaceContext
+    workspaceContext,
+    isAiSpawned: allNonManual,
+    aiSpawnReason: nonManualReason
   }
 }
 
@@ -274,12 +431,14 @@ export function applyRichSummaryToNotification({
   let subtitle
 
   if (scope === 'tab') {
-    if (wsLabel && effectiveTabTitle && effectiveTabTitle !== wsLabel) {
-      title = `${wsLabel} · ${effectiveTabTitle}`.slice(0, 120)
-    } else if (wsLabel && agentLabel) {
-      title = `${wsLabel} · ${agentLabel}`.slice(0, 120)
+    if (effectiveTabTitle && wsLabel && effectiveTabTitle !== wsLabel) {
+      title = `${effectiveTabTitle} · ${wsLabel}`.slice(0, 120)
+    } else if (agentLabel && wsLabel) {
+      title = `${agentLabel} · ${wsLabel}`.slice(0, 120)
     } else if (effectiveTabTitle) {
       title = effectiveTabTitle.slice(0, 120)
+    } else if (wsLabel) {
+      title = wsLabel.slice(0, 120)
     }
     const statusLine = isZh
       ? paneCount > 1

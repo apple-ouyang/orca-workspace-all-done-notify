@@ -23,6 +23,7 @@ export function normalizeConfig(raw = {}) {
     uiLanguage,
     scope,
     settleDelaySeconds,
+    manualOnly: raw.manualOnly !== false,
     notifyOnAttention: raw.notifyOnAttention !== false,
     suppressWhenFocused: raw.suppressWhenFocused !== false,
     deliveryMode,
@@ -157,10 +158,12 @@ export function formatAllDoneMessage({
 
   if (scope === 'tab') {
     const subject = tabLabel || (isZh ? '标签页' : 'Tab')
-    const wsSuffix = workspaceName && workspaceName !== subject ? ` (${workspaceName})` : ''
-    const title = isZh
-      ? `标签页已完成 · ${subject}${wsSuffix}`
-      : `Tab done · ${subject}${wsSuffix}`
+    const title =
+      workspaceName && workspaceName !== subject
+        ? `${subject} · ${workspaceName}`
+        : isZh
+          ? `${subject} · 已完成`
+          : `${subject} · Done`
     if (isZh) {
       const parts = [
         agentCount === 1
@@ -260,14 +263,14 @@ export function formatAttentionMessage({
   if (isZh) {
     const action = state === 'blocked' ? '等待授权或处理' : '等待你的回复'
     return {
-      title: `需要你处理 · ${label}`.slice(0, 120),
-      body: `${subject} 正在${action}`
+      title: (paneTitle ? `${paneTitle} · 需要你处理` : `需要你处理 · ${label}`).slice(0, 120),
+      body: paneTitle ? `${label} · 正在${action}` : `${subject} 正在${action}`
     }
   }
   const action = state === 'blocked' ? 'is blocked and needs approval' : 'is waiting for input'
   return {
-    title: `Needs input · ${label}`.slice(0, 120),
-    body: `${subject} ${action}`
+    title: (paneTitle ? `${paneTitle} · Needs input` : `Needs input · ${label}`).slice(0, 120),
+    body: paneTitle ? `${label} · ${action}` : `${subject} ${action}`
   }
 }
 
@@ -488,6 +491,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
         sessionId: item.sessionId ?? prev?.sessionId ?? null,
         title: item.title ?? prev?.title ?? item.agent ?? null,
         agent: item.agent ?? prev?.agent ?? null,
+        isDispatchedTask: Boolean(item.task) || prev?.isDispatchedTask === true,
         state: nextState,
         mainState: prev?.mainState ?? null,
         outcome: prev?.outcome ?? null,
@@ -615,6 +619,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
       sessionId: payload.sessionId ?? prev?.sessionId ?? null,
       title: payload.title ?? prev?.title ?? null,
       agent: prev?.agent ?? null,
+      isDispatchedTask: prev?.isDispatchedTask === true,
       state: nextState,
       mainState,
       outcome,

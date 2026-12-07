@@ -324,7 +324,8 @@ test('alerts immediately on blocked/waiting without firing all-done prematurely'
   })
 
   assert.equal(harness.notifications.length, 1)
-  assert.match(harness.notifications[0].title, /Needs input · feature\/auth/)
+  assert.match(harness.notifications[0].title, /Claude Code · Needs input/)
+  assert.match(harness.notifications[0].body, /feature\/auth/)
   assert.equal(timers.size, 0)
 
   // Duplicate blocked ping for the same pane does not spam.
@@ -675,7 +676,7 @@ test('default tab scope notifies Tab A immediately even while Tab B in the same 
   assert.equal(timers.size, 1)
   await timers.flushAll()
   assert.equal(harness.notifications.length, 1)
-  assert.equal(harness.notifications[0].title, 'Tab done · Claude (feature/auth)')
+  assert.equal(harness.notifications[0].title, 'Claude · feature/auth')
 
   controller.dispose()
 })
@@ -767,7 +768,7 @@ test('tab scope waits for all split panes and subagents inside the same tab befo
   await timers.flushAll()
 
   assert.equal(harness.notifications.length, 1)
-  assert.match(harness.notifications[0].title, /^Tab done · Lead \+1/)
+  assert.match(harness.notifications[0].title, /^Lead \+1 · feature\/auth/)
   assert.match(harness.notifications[0].body, /All 2 agents in this tab finished/)
 
   controller.dispose()
@@ -823,7 +824,7 @@ test('extracts clean Orca-style summary from lastAssistantMessage and falls back
     rich: richFromList,
     isZh: false
   })
-  assert.equal(formatted.title, 'demo-app / main · Optimize prompt tokens')
+  assert.equal(formatted.title, 'Optimize prompt tokens · demo-app / main')
   assert.equal(formatted.subtitle, 'Antigravity finished')
   assert.equal(formatted.body, 'Done! Cut prompt tokens by 40% across all runs.')
 
@@ -948,7 +949,7 @@ test('controller attaches rich assistant summary and routes focusTarget to termi
   await timers.flushAll()
 
   assert.equal(sent.length, 1)
-  assert.equal(sent[0].title, 'my-app / feature-auth · Auth refactor')
+  assert.equal(sent[0].title, 'Auth refactor · my-app / feature-auth')
   assert.equal(sent[0].subtitle, 'Claude Code finished')
   assert.equal(sent[0].body, 'Refactored auth middleware and verified 14 tests.')
   assert.deepEqual(sent[0].focusTarget, { workspaceId: 'ws-alpha', terminalId: 'term-7' })
@@ -959,6 +960,274 @@ test('controller attaches rich assistant summary and routes focusTarget to termi
     { method: 'terminal.focus', params: { terminalId: 'term-7' } },
     { method: 'workspace.open', params: { workspaceId: 'ws-alpha' } }
   ])
+
+  controller.dispose()
+})
+
+test('fetchRichAgentContext parses orca worktree ps --json for provenance and summary', async () => {
+  const psPayload = {
+    ok: true,
+    result: {
+      worktrees: [
+        {
+          worktreeId: 'repo1::/tmp/demo/main',
+          repo: 'demo-repo',
+          branch: 'refs/heads/main',
+          cliCreated: null,
+          bot: null,
+          botHome: null,
+          agents: [
+            {
+              paneKey: 'structured-agent-session-manual1:leaf1',
+              orcaSessionId: 'manual1',
+              agentType: 'antigravity',
+              conversationName: 'Fix login redirect',
+              displayName: null,
+              parentPaneKey: null,
+              taskTitle: null,
+              lastAssistantMessage: 'Fixed OAuth callback redirect and verified tests.',
+              updatedAt: 9000
+            },
+            {
+              paneKey: 'structured-agent-session-worker1:leaf2',
+              orcaSessionId: 'worker1',
+              agentType: 'codex',
+              conversationName: 'Worker task A',
+              displayName: 'Worker task A',
+              parentPaneKey: 'structured-agent-session-manual1:leaf1',
+              taskTitle: 'Worker task A',
+              lastAssistantMessage: 'I sent worker_done to the coordinator.',
+              updatedAt: 9500
+            }
+          ]
+        },
+        {
+          worktreeId: 'repo1::/tmp/demo/cli-wt',
+          repo: 'demo-repo',
+          branch: 'refs/heads/cli-batch',
+          cliCreated: true,
+          bot: null,
+          botHome: null,
+          agents: [
+            {
+              paneKey: 'structured-agent-session-cli1:leaf3',
+              orcaSessionId: 'cli1',
+              agentType: 'antigravity',
+              conversationName: 'Auto batch runner',
+              parentPaneKey: null,
+              taskTitle: null,
+              lastAssistantMessage: 'Batch finished.',
+              updatedAt: 9600
+            }
+          ]
+        },
+        {
+          worktreeId: 'folder:bot-home-1',
+          repo: 'Bots',
+          displayName: 'Ops Bot',
+          bot: 'Ops Bot',
+          botHome: true,
+          agents: [
+            {
+              paneKey: 'structured-agent-session-bot1:leaf4',
+              orcaSessionId: 'bot1',
+              agentType: 'pi',
+              conversationName: 'Ops Bot',
+              parentPaneKey: null,
+              taskTitle: null,
+              lastAssistantMessage: 'Daily patrol complete.',
+              updatedAt: 9700
+            }
+          ]
+        }
+      ]
+    }
+  }
+
+  const fakeExec = async () => ({ stdout: JSON.stringify(psPayload) })
+  const dummyOrca = { host: { has: () => false } }
+
+  const manual = await fetchRichAgentContext({
+    panes: [{ paneKey: 'structured-agent-session-manual1:leaf1', sessionId: 'manual1' }],
+    workspaceId: 'repo1::/tmp/demo/main',
+    orca: dummyOrca,
+    orcaCliPath: 'orca',
+    execFile: fakeExec
+  })
+  assert.equal(manual.isAiSpawned, false)
+  assert.equal(manual.aiSpawnReason, null)
+  assert.equal(manual.title, 'Fix login redirect')
+  assert.equal(manual.workspaceContext, 'demo-repo / main')
+  assert.equal(manual.summary, 'Fixed OAuth callback redirect and verified tests.')
+
+  const worker = await fetchRichAgentContext({
+    panes: [{ paneKey: 'structured-agent-session-worker1:leaf2', sessionId: 'worker1' }],
+    workspaceId: 'repo1::/tmp/demo/main',
+    orca: dummyOrca,
+    orcaCliPath: 'orca',
+    execFile: fakeExec
+  })
+  assert.equal(worker.isAiSpawned, true)
+  assert.equal(worker.aiSpawnReason, 'dispatched-worker')
+
+  const cliWt = await fetchRichAgentContext({
+    panes: [{ paneKey: 'structured-agent-session-cli1:leaf3', sessionId: 'cli1' }],
+    workspaceId: 'repo1::/tmp/demo/cli-wt',
+    orca: dummyOrca,
+    orcaCliPath: 'orca',
+    execFile: fakeExec
+  })
+  assert.equal(cliWt.isAiSpawned, true)
+  assert.equal(cliWt.aiSpawnReason, 'cli-worktree')
+
+  const bot = await fetchRichAgentContext({
+    panes: [{ paneKey: 'structured-agent-session-bot1:leaf4', sessionId: 'bot1' }],
+    workspaceId: 'folder:bot-home-1',
+    orca: dummyOrca,
+    orcaCliPath: 'orca',
+    execFile: fakeExec
+  })
+  assert.equal(bot.isAiSpawned, true)
+  assert.equal(bot.aiSpawnReason, 'bot-workspace')
+})
+
+test('manualOnly (default) silences AI/Bot completion notifications while still alerting when blocked', async () => {
+  const timers = createManualTimers()
+  const harness = createFakeOrca({
+    settings: { scope: 'tab', suppressWhenFocused: false, manualOnly: true }
+  })
+  const controller = createAllDoneNotifyController(harness.orca, {
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    terminalNotifierPath: null,
+    fetchRichAgentContext: async ({ panes }) => {
+      const paneKey = panes[0]?.paneKey ?? ''
+      if (paneKey.includes('worker') || paneKey.includes('bot')) {
+        return {
+          summary: 'Finished automated step.',
+          title: paneKey.includes('bot') ? 'Ops Bot' : 'Dispatched worker',
+          agent: 'codex',
+          kind: 'chat',
+          terminalId: null,
+          orcaSessionId: null,
+          paneKey,
+          workspaceContext: 'demo-repo / auto-wt',
+          isAiSpawned: true,
+          aiSpawnReason: paneKey.includes('bot') ? 'bot-workspace' : 'dispatched-worker'
+        }
+      }
+      return {
+        summary: 'Implemented manual feature cleanly.',
+        title: 'Manual Tab',
+        agent: 'antigravity',
+        kind: 'chat',
+        terminalId: null,
+        orcaSessionId: null,
+        paneKey,
+        workspaceContext: 'demo-repo / main',
+        isAiSpawned: false,
+        aiSpawnReason: null
+      }
+    }
+  })
+  await controller.refresh()
+
+  // 1. Dispatched worker finishes -> silenced by manualOnly, recorded in history as suppressed-ai.
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'worker-pane:leaf1',
+    title: 'Dispatched worker',
+    state: 'working',
+    receivedAt: 1000
+  })
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'worker-pane:leaf1',
+    title: 'Dispatched worker',
+    state: 'done',
+    receivedAt: 2000
+  })
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 0)
+  assert.equal(controller.getSnapshot().history[0]?.status, 'suppressed-ai')
+
+  // 2. Bot workspace finishes -> also silenced by manualOnly.
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-beta',
+    workspaceListId: 'ws-beta',
+    paneKey: 'bot-pane:leaf2',
+    title: 'Ops Bot',
+    state: 'working',
+    receivedAt: 2500
+  })
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-beta',
+    workspaceListId: 'ws-beta',
+    paneKey: 'bot-pane:leaf2',
+    title: 'Ops Bot',
+    state: 'done',
+    receivedAt: 3000
+  })
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 0)
+  assert.equal(controller.getSnapshot().history[0]?.status, 'suppressed-ai')
+
+  // 3. AI worker gets blocked -> MUST STILL notify immediately!
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'worker-pane:leaf1',
+    title: 'Dispatched worker',
+    state: 'blocked',
+    receivedAt: 3500
+  })
+  assert.equal(harness.notifications.length, 1)
+  assert.equal(harness.notifications[0].title, 'Dispatched worker · Needs input')
+
+  // 4. Manual tab finishes -> notifies with Tab title on the LEFT.
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'manual-pane:leaf3',
+    title: 'Manual Tab',
+    state: 'working',
+    receivedAt: 4000
+  })
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'manual-pane:leaf3',
+    title: 'Manual Tab',
+    state: 'done',
+    receivedAt: 5000
+  })
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 2)
+  assert.equal(harness.notifications[1].title, 'Manual Tab · demo-repo / main')
+
+  // 5. Turning manualOnly OFF allows AI worker completion notifications again.
+  await controller.toggleManualOnly()
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'worker-pane:leaf1',
+    title: 'Dispatched worker',
+    state: 'working',
+    receivedAt: 6000
+  })
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'worker-pane:leaf1',
+    title: 'Dispatched worker',
+    state: 'done',
+    receivedAt: 7000
+  })
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 3)
+  assert.equal(harness.notifications[2].title, 'Dispatched worker · demo-repo / auto-wt')
 
   controller.dispose()
 })

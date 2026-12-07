@@ -327,7 +327,8 @@ export function createAllDoneNotifyController(orca, options = {}) {
     title,
     subtitle,
     body,
-    suppressed
+    suppressed,
+    suppressStatus = 'suppressed-focused'
   }) {
     const focusInfo =
       workspaceId || terminalId ? { workspaceId: workspaceId ?? null, terminalId: terminalId ?? null } : null
@@ -354,10 +355,10 @@ export function createAllDoneNotifyController(orca, options = {}) {
         title,
         subtitle,
         body,
-        status: 'suppressed-focused'
+        status: suppressStatus
       })
       await pushUiState()
-      return { delivered: false, reason: 'suppressed-focused' }
+      return { delivered: false, reason: suppressStatus }
     }
     try {
       const result = await notifier.send({
@@ -417,12 +418,19 @@ export function createAllDoneNotifyController(orca, options = {}) {
       try {
         rich = await fetchRichContextFn({
           panes: batch.panes,
+          workspaceId: batch.workspaceId,
           orca
         })
       } catch {
         rich = null
       }
     }
+    const allDispatchedLocally =
+      Array.isArray(batch.panes) &&
+      batch.panes.length > 0 &&
+      batch.panes.every((pane) => pane.isDispatchedTask === true)
+    const suppressedByManualOnly =
+      config.manualOnly && (rich?.isAiSpawned === true || allDispatchedLocally)
     const content = applyRichSummaryToNotification({
       baseTitle: batch.title,
       baseBody: batch.body,
@@ -444,7 +452,8 @@ export function createAllDoneNotifyController(orca, options = {}) {
       title: content.title,
       subtitle: content.subtitle,
       body: content.body,
-      suppressed: batch.suppressed
+      suppressed: batch.suppressed || suppressedByManualOnly,
+      suppressStatus: batch.suppressed ? 'suppressed-focused' : 'suppressed-ai'
     })
   }
 
@@ -544,6 +553,17 @@ export function createAllDoneNotifyController(orca, options = {}) {
     return pushUiState()
   }
 
+  async function toggleManualOnly() {
+    const nextManualOnly = !config.manualOnly
+    config = { ...config, manualOnly: nextManualOnly }
+    try {
+      await orca.host.call('settings.set', { key: 'manualOnly', value: nextManualOnly })
+    } catch {
+      // Keep local toggle even if settings persistence fails.
+    }
+    return pushUiState()
+  }
+
   async function togglePause() {
     const nextPaused = !config.paused
     config = { ...config, paused: nextPaused }
@@ -566,8 +586,8 @@ export function createAllDoneNotifyController(orca, options = {}) {
       terminalId: null,
       groupId: 'test',
       title: zh
-        ? `${sampleWs?.name ?? '示例项目 / main'} · 测试标签页`
-        : `${sampleWs?.name ?? 'sample-repo / main'} · Test Tab`,
+        ? `测试标签页 · ${sampleWs?.name ?? '示例项目 / main'}`
+        : `Test Tab · ${sampleWs?.name ?? 'sample-repo / main'}`,
       subtitle: zh ? '全部 2 个 Agent 已完成' : 'All 2 agents finished',
       body: zh
         ? '已完成测试并修复边界问题（点击此通知可跳转回 Orca 对应工作区/Tab）。'
@@ -612,6 +632,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
   return {
     loadConfig,
     refresh,
+    toggleManualOnly,
     togglePause,
     sendTestNotification,
     focusTarget,
@@ -685,6 +706,9 @@ export default async function activate(orca) {
         }
         return activeController.refresh()
       })
+    )
+    activeDisposables.push(
+      orca.panels.handle('state.toggleManualOnly', () => activeController.toggleManualOnly())
     )
     activeDisposables.push(
       orca.panels.handle('state.togglePause', () => activeController.togglePause())
