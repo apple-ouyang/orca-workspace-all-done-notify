@@ -786,7 +786,7 @@ test('tab scope waits for all split panes and subagents inside the same tab befo
 test('extracts clean Orca-style summary from lastAssistantMessage and falls back to terminal.read', async () => {
   assert.equal(
     cleanSummaryText('**All 5 checks passed**\n`pnpm tc` ok | [PR](https://example.com)'),
-    'All 5 checks passed pnpm tc ok PR'
+    'All 5 checks passed\npnpm tc ok PR'
   )
 
   const richFromList = await fetchRichAgentContext({
@@ -850,7 +850,7 @@ test('extracts clean Orca-style summary from lastAssistantMessage and falls back
       throw new Error('cli offline')
     }
   })
-  assert.equal(richFromTerminal.summary, 'Build succeeded in 1.2s · All 12 tests passed')
+  assert.equal(richFromTerminal.summary, 'Build succeeded in 1.2s\nAll 12 tests passed')
 })
 
 test('clickable macOS notifier invokes local callback to focus exact terminal tab or workspace', async () => {
@@ -1618,4 +1618,76 @@ test('controller toggles delivery mode and cycles overlay corner through setting
   snap = await controller.toggleDeliveryMode()
   assert.equal(snap.config.deliveryMode, 'overlay')
   controller.dispose()
+})
+
+test('cleanSummaryText preserves line breaks up to 500 chars and fetchRichAgentContext expands 200-char truncated ps summaries', async () => {
+  const multiLine = '## Summary\n\n- Fixed **wrapping** bug\n---\n- Added exact sizing\n\nNext steps ready.'
+  assert.equal(
+    cleanSummaryText(multiLine),
+    'Summary\n- Fixed wrapping bug\n- Added exact sizing\nNext steps ready.'
+  )
+
+  const longInput = 'a'.repeat(550)
+  const truncated = cleanSummaryText(longInput)
+  assert.equal(truncated.length, 500)
+  assert.ok(truncated.endsWith('…'))
+
+  const cliCalls = []
+  const truncated200 = 'x'.repeat(200)
+  const fullReply = 'Completed refactor:\n1. Widened banner to 440pt.\n2. Fixed AppKit word wrapping.\n3. Expanded full summary beyond 200 characters cleanly.' + ' More context here.'.repeat(8)
+
+  const rich = await fetchRichAgentContext({
+    panes: [{ paneKey: 'structured-agent-session-long1:leaf1', sessionId: 'long1' }],
+    workspaceId: 'repo1::/tmp/demo/main',
+    orca: { host: { has: () => false } },
+    orcaCliPath: 'orca',
+    execFile: async (_cmd, args) => {
+      cliCalls.push(args)
+      if (args[0] === 'worktree') {
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              worktrees: [
+                {
+                  worktreeId: 'repo1::/tmp/demo/main',
+                  repo: 'demo',
+                  branch: 'refs/heads/main',
+                  agents: [
+                    {
+                      paneKey: 'structured-agent-session-long1:leaf1',
+                      orcaSessionId: 'long1',
+                      agentType: 'claude',
+                      conversationName: 'Long summary test',
+                      lastAssistantMessage: truncated200,
+                      updatedAt: 9000
+                    }
+                  ]
+                }
+              ]
+            }
+          })
+        }
+      }
+      if (args[0] === 'agent' && args[1] === 'read') {
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              entries: [
+                { kind: 'message', role: 'assistant', text: fullReply }
+              ]
+            }
+          })
+        }
+      }
+      throw new Error(`unexpected cli call: ${args.join(' ')}`)
+    }
+  })
+
+  assert.equal(cliCalls.length, 2)
+  assert.equal(cliCalls[1][0], 'agent')
+  assert.equal(cliCalls[1][1], 'read')
+  assert.ok(rich.summary.includes('\n1. Widened banner to 440pt.'))
+  assert.ok(rich.summary.length > 200)
 })

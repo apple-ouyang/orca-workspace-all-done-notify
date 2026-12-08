@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "workspace-all-done-notify",
   "name": "Workspace All-Done Notify",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Batch agent completion notifications per tab (default), per workspace, or globally — with a persistent top-left macOS floating stack that collapses multiple alerts and expands on hover, plus manual-only filtering, reply summary, and click-to-focus routing.",
   "author": {
     "name": "apple-ouyang",

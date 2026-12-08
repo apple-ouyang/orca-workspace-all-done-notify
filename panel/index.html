@@ -391,7 +391,7 @@
                 return `<div${attrs}>
                   <div><strong>${escapeHtml(item.title)}</strong></div>
                   ${item.subtitle ? `<div style="color:var(--orca-muted-foreground,#9ca3af);font-size:10px">${escapeHtml(item.subtitle)}</div>` : ''}
-                  <div>${escapeHtml(item.body || '')}</div>
+                  <div style="white-space:pre-line">${escapeHtml(item.body || '')}</div>
                   <div class="history-meta">
                     <span>${escapeHtml(statusLabel)}</span>
                     <span>${escapeHtml(formatTime(item.timestamp))}</span>

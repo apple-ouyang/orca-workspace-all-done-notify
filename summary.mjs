@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFileCallback)
-const SUMMARY_MAX_LENGTH = 180
+const SUMMARY_MAX_LENGTH = 500
+const PS_TRUNCATION_THRESHOLD = 195
 const CLI_TIMEOUT_MS = 3_000
 
 const AGENT_DISPLAY_LABELS = {
@@ -57,21 +58,35 @@ export function cleanSummaryText(raw, maxLength = SUMMARY_MAX_LENGTH) {
   if (typeof raw !== 'string') {
     return ''
   }
-  // Strip ANSI escapes and common markdown noise while keeping readable prose.
-  const plain = raw
+  // Strip ANSI escapes and markdown noise while preserving paragraph & bullet line breaks.
+  const stripped = raw
+    .replace(/\r\n?/g, '\n')
     .replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/```[a-zA-Z0-9_-]*/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/(^|\s)#{1,6}\s+/g, ' ')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
-    .replace(/\|/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
 
+  const lines = []
+  for (const rawLine of stripped.split('\n')) {
+    const cleanedLine = rawLine
+      .replace(/^\s*#{1,6}\s+/, '')
+      .replace(/\|/g, ' ')
+      .replace(/[ \t]+/g, ' ')
+      .trim()
+    if (!cleanedLine) {
+      continue
+    }
+    if (/^[-_=─━═*]{3,}$/.test(cleanedLine)) {
+      continue
+    }
+    lines.push(cleanedLine)
+  }
+
+  const plain = lines.join('\n').trim()
   if (!plain) {
     return ''
   }
@@ -86,8 +101,8 @@ function extractTerminalSummary(lines) {
     return ''
   }
   const picked = []
-  for (let i = lines.length - 1; i >= 0 && picked.length < 3; i -= 1) {
-    const cleaned = cleanSummaryText(lines[i], 140)
+  for (let i = lines.length - 1; i >= 0 && picked.length < 6; i -= 1) {
+    const cleaned = cleanSummaryText(lines[i], 180)
     if (!cleaned || cleaned.length < 3) {
       continue
     }
@@ -97,7 +112,7 @@ function extractTerminalSummary(lines) {
     }
     picked.unshift(cleaned)
   }
-  return cleanSummaryText(picked.join(' · '), SUMMARY_MAX_LENGTH)
+  return cleanSummaryText(picked.join('\n'), SUMMARY_MAX_LENGTH)
 }
 
 function extractLastAssistantFromReadJson(parsed) {
@@ -430,25 +445,30 @@ export async function fetchRichAgentContext({
     nonManualReason = worktreeInfo.autoReason
   }
 
-  let summary = ''
-  if (primary?.row?.lastAssistantMessage) {
-    summary = cleanSummaryText(primary.row.lastAssistantMessage)
-  }
+  const rawPsMessage =
+    typeof primary?.row?.lastAssistantMessage === 'string' ? primary.row.lastAssistantMessage : ''
+  let summary = rawPsMessage ? cleanSummaryText(rawPsMessage) : ''
 
   const primarySessionId =
     primary?.row?.orcaSessionId ??
     paneList.find((p) => p.sessionId)?.sessionId ??
     null
-  if (!summary && !allNonManual && primarySessionId) {
+  // `orca worktree ps` truncates lastAssistantMessage at ~200 chars and flattens newlines;
+  // fetch the full last assistant message when ps looks truncated or empty.
+  const psLikelyTruncated = rawPsMessage.trim().length >= PS_TRUNCATION_THRESHOLD
+  if ((!summary || psLikelyTruncated) && !allNonManual && primarySessionId) {
     try {
       const { stdout } = await execFile(
         cli,
         ['agent', 'read', `orca_session_id:${primarySessionId}`, '--limit', '6', '--json'],
         { timeout: CLI_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 }
       )
-      summary = extractLastAssistantFromReadJson(JSON.parse(stdout))
+      const fullSummary = extractLastAssistantFromReadJson(JSON.parse(stdout))
+      if (fullSummary && (fullSummary.length > summary.length || fullSummary.includes('\n'))) {
+        summary = fullSummary
+      }
     } catch {
-      // Ignore if session transcript cannot be read.
+      // Ignore if session transcript cannot be read; keep ps summary when available.
     }
   }
 

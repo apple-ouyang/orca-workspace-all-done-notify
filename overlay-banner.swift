@@ -209,7 +209,7 @@ final class BannerCardView: NSView {
     private let glassView = NSVisualEffectView()
     private let accentBar = NSView()
     private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let stackBadge = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
@@ -221,7 +221,7 @@ final class BannerCardView: NSView {
     private var storedBody: String = ""
     private var badgeText: String = ""
 
-    static let cardWidth: CGFloat = 360
+    static let cardWidth: CGFloat = 440
     private static let horizontalPadding: CGFloat = 14
     private static let verticalPadding: CGFloat = 12
     private static let iconSize: CGFloat = 34
@@ -259,8 +259,11 @@ final class BannerCardView: NSView {
 
         titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = .labelColor
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.maximumNumberOfLines = 1
+        titleLabel.usesSingleLineMode = false
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.maximumNumberOfLines = 2
+        titleLabel.cell?.wraps = true
+        titleLabel.cell?.isScrollable = false
         titleLabel.cell?.truncatesLastVisibleLine = true
         glassView.addSubview(titleLabel)
 
@@ -281,8 +284,11 @@ final class BannerCardView: NSView {
 
         bodyLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
         bodyLabel.textColor = NSColor.labelColor.withAlphaComponent(0.88)
-        bodyLabel.lineBreakMode = .byTruncatingTail
-        bodyLabel.maximumNumberOfLines = 3
+        bodyLabel.usesSingleLineMode = false
+        bodyLabel.lineBreakMode = .byWordWrapping
+        bodyLabel.maximumNumberOfLines = 8
+        bodyLabel.cell?.wraps = true
+        bodyLabel.cell?.isScrollable = false
         bodyLabel.cell?.truncatesLastVisibleLine = true
         glassView.addSubview(bodyLabel)
 
@@ -376,27 +382,37 @@ final class BannerCardView: NSView {
         return measured
     }
 
+    private func measureLabelHeight(_ label: NSTextField, width: CGFloat, maxHeight: CGFloat) -> CGFloat {
+        label.preferredMaxLayoutWidth = width
+        let size = label.sizeThatFits(NSSize(width: width, height: maxHeight))
+        return min(ceil(size.height), maxHeight)
+    }
+
+    private func computeBadgeWidth() -> CGFloat {
+        guard !badgeText.isEmpty else { return 0 }
+        let attrs: [NSAttributedString.Key: Any] = [.font: stackBadge.font ?? NSFont.systemFont(ofSize: 10.5, weight: .semibold)]
+        let size = (badgeText as NSString).size(withAttributes: attrs)
+        return ceil(size.width) + 12
+    }
+
     func measureHeight(forWidth width: CGFloat) -> CGFloat {
         let textX = Self.horizontalPadding + 4 + Self.iconSize + Self.iconGap
+        let badgeWidth = computeBadgeWidth()
+        let rightReserved = Self.horizontalPadding + Self.closeSize + 8 + (badgeWidth > 0 ? badgeWidth + 6 : 0)
+        let titleMaxWidth = max(80, width - textX - rightReserved)
         let textMaxWidth = max(120, width - textX - Self.horizontalPadding)
 
-        let titleHeight: CGFloat = 17
+        let titleHeight = max(17, measureLabelHeight(titleLabel, width: titleMaxWidth, maxHeight: 38))
         let subtitleHeight: CGFloat = storedSubtitle.isEmpty ? 0 : 15
 
         var bodyHeight: CGFloat = 0
         if !storedBody.isEmpty {
-            let attrs: [NSAttributedString.Key: Any] = [.font: bodyLabel.font ?? NSFont.systemFont(ofSize: 12)]
-            let bounding = (storedBody as NSString).boundingRect(
-                with: NSSize(width: textMaxWidth, height: 1000),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: attrs
-            )
-            bodyHeight = min(ceil(bounding.height) + 2, 50)
+            bodyHeight = measureLabelHeight(bodyLabel, width: textMaxWidth, maxHeight: 152)
         }
 
         var contentHeight = titleHeight
-        if subtitleHeight > 0 { contentHeight += 2 + subtitleHeight }
-        if bodyHeight > 0 { contentHeight += 4 + bodyHeight }
+        if subtitleHeight > 0 { contentHeight += 3 + subtitleHeight }
+        if bodyHeight > 0 { contentHeight += 5 + bodyHeight }
 
         return max(Self.iconSize + Self.verticalPadding * 2, contentHeight + Self.verticalPadding * 2)
     }
@@ -427,11 +443,8 @@ final class BannerCardView: NSView {
         )
 
         let textX = Self.horizontalPadding + 4 + Self.iconSize + Self.iconGap
-        var badgeWidth: CGFloat = 0
-        if !badgeText.isEmpty {
-            let attrs: [NSAttributedString.Key: Any] = [.font: stackBadge.font ?? NSFont.systemFont(ofSize: 10.5, weight: .semibold)]
-            let size = (badgeText as NSString).size(withAttributes: attrs)
-            badgeWidth = ceil(size.width) + 12
+        let badgeWidth = computeBadgeWidth()
+        if badgeWidth > 0 {
             stackBadge.frame = NSRect(
                 x: closeButton.frame.minX - badgeWidth - 6,
                 y: height - Self.verticalPadding - 17,
@@ -441,22 +454,23 @@ final class BannerCardView: NSView {
         }
 
         let rightReserved = Self.horizontalPadding + Self.closeSize + 8 + (badgeWidth > 0 ? badgeWidth + 6 : 0)
-        let titleMaxWidth = max(60, width - textX - rightReserved)
-        let textMaxWidth = max(100, width - textX - Self.horizontalPadding)
+        let titleMaxWidth = max(80, width - textX - rightReserved)
+        let textMaxWidth = max(120, width - textX - Self.horizontalPadding)
 
-        let titleHeight: CGFloat = 17
+        let titleHeight = max(17, measureLabelHeight(titleLabel, width: titleMaxWidth, maxHeight: 38))
         let subtitleHeight: CGFloat = storedSubtitle.isEmpty ? 0 : 15
 
         var cursorY = height - Self.verticalPadding - titleHeight
         titleLabel.frame = NSRect(x: textX, y: cursorY, width: titleMaxWidth, height: titleHeight)
 
         if subtitleHeight > 0 {
-            cursorY -= (2 + subtitleHeight)
+            cursorY -= (3 + subtitleHeight)
             subtitleLabel.frame = NSRect(x: textX, y: cursorY, width: textMaxWidth, height: subtitleHeight)
         }
         if !storedBody.isEmpty {
-            let bodyH = max(16, cursorY - 4 - Self.verticalPadding)
-            bodyLabel.frame = NSRect(x: textX, y: Self.verticalPadding, width: textMaxWidth, height: bodyH)
+            let availableBodyH = max(16, cursorY - 5 - Self.verticalPadding)
+            let actualBodyH = min(availableBodyH, measureLabelHeight(bodyLabel, width: textMaxWidth, maxHeight: availableBodyH))
+            bodyLabel.frame = NSRect(x: textX, y: cursorY - 5 - actualBodyH, width: textMaxWidth, height: actualBodyH)
         }
     }
 }
@@ -858,6 +872,10 @@ final class CornerStack {
 
         if showExpanded {
             showToolbar = true
+            for item in entries {
+                item.cardView.setCollapsedBadge(nil)
+                item.height = item.cardView.measureHeight(forWidth: BannerCardView.cardWidth)
+            }
             let visibleEntries = Array(entries.prefix(maxExpandedVisible))
             let maxContentHeight = max(220, visible.height - edgeInset * 2 - shadowPadY * 2)
 
@@ -920,6 +938,8 @@ final class CornerStack {
         } else {
             // Single card or collapsed deck.
             let front = entries[0]
+            front.cardView.setCollapsedBadge(entries.count > 1 ? formatMoreBadge(extraCount: entries.count - 1) : nil)
+            front.height = front.cardView.measureHeight(forWidth: BannerCardView.cardWidth)
             let peekCount = min(maxCollapsedPeeks, max(0, entries.count - 1))
             contentHeight = front.height + CGFloat(peekCount) * peekStepY
             let panelHeight = contentHeight + shadowPadY * 2
@@ -930,7 +950,6 @@ final class CornerStack {
 
             for (idx, item) in entries.enumerated() {
                 if idx == 0 {
-                    item.cardView.setCollapsedBadge(entries.count > 1 ? formatMoreBadge(extraCount: entries.count - 1) : nil)
                     cardFrames[item.id] = NSRect(
                         x: shadowPadX,
                         y: frontY,
