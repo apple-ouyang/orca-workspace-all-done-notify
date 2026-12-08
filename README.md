@@ -35,6 +35,7 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 | `suppressWhenFocused` | `true` | Skip completion alerts for the currently focused workspace. |
 | `deliveryMode` | `overlay` | `overlay` renders a non-activating macOS floating banner in a custom corner (with automatic fallback to `terminal-notifier` / Orca built-in); `auto` uses clickable macOS system notifications via `terminal-notifier` with fallback; `orca` always uses Orca built-in `notifications.show`. |
 | `overlayPosition` | `top-left` | Screen corner for the floating banner (`top-left`, `top-right`, `bottom-left`, `bottom-right`). |
+| `overlayScreen` | `largest` | Which monitor to show the floating banner on (`largest` display by default, `mouse` cursor display, or `main` primary display). |
 | `overlayDurationSeconds` | `0` | `0` (default) pins banners in the corner until clicked or closed (collapsing multiple alerts into a hover-to-expand deck); set `1`–`60` to auto-dismiss (hovering pauses the timer). |
 | `paused` | `false` | Temporarily mute plugin notifications while keeping status tracking active. |
 

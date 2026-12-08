@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 
 // MARK: - Wire Protocol
@@ -11,12 +12,19 @@ struct IncomingCommand: Decodable {
     let subtitle: String?
     let body: String?
     let position: String?
+    let screen: String?
     let durationSeconds: Double?
     let accent: String?
     let sound: Bool?
     let iconPath: String?
     let clearAllLabel: String?
     let moreLabelTemplate: String?
+}
+
+enum ScreenTargetMode: String {
+    case largest = "largest"
+    case mouse = "mouse"
+    case main = "main"
 }
 
 enum BannerPosition: String, CaseIterable {
@@ -563,6 +571,7 @@ final class CornerStack {
     private var collapseTimer: Timer?
     private var hoverWatchdog: Timer?
     private var layoutGeneration = 0
+    private var screenMode: ScreenTargetMode = .largest
     private var clearAllLabel = "Clear all"
     private var moreLabelTemplate = "+{n}"
 
@@ -598,12 +607,43 @@ final class CornerStack {
 
     var isEmpty: Bool { entries.isEmpty }
 
-    private func activeScreen() -> NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        if let hit = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
-            return hit
+    private func screenSortKey(_ screen: NSScreen) -> (Double, Double, Double) {
+        let logicArea = Double(screen.frame.width * screen.frame.height)
+        let displayId = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+        let mm = CGDisplayScreenSize(displayId)
+        let physAreaMM = Double(mm.width * mm.height)
+        let scale = Double(screen.backingScaleFactor)
+        let pixelArea = logicArea * scale * scale
+        return (logicArea, physAreaMM, pixelArea)
+    }
+
+    private func targetScreen() -> NSScreen? {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return NSScreen.main }
+        switch screenMode {
+        case .largest:
+            return screens.max { a, b in
+                let ka = screenSortKey(a)
+                let kb = screenSortKey(b)
+                if ka.0 != kb.0 { return ka.0 < kb.0 }
+                if ka.1 != kb.1 { return ka.1 < kb.1 }
+                return ka.2 < kb.2
+            }
+        case .mouse:
+            let mouse = NSEvent.mouseLocation
+            if let hit = screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
+                return hit
+            }
+            return NSScreen.main ?? screens.first
+        case .main:
+            return screens.first ?? NSScreen.main
         }
-        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    func handleScreenParametersChanged() {
+        if !entries.isEmpty {
+            relayout(animated: false)
+        }
     }
 
     // Reorder subviews ONLY when actual z-order differs (never re-insert existing views during hover!).
@@ -640,9 +680,11 @@ final class CornerStack {
         accent: String?,
         icon: NSImage?,
         duration: TimeInterval,
+        screenMode: ScreenTargetMode,
         clearAllLabel: String?,
         moreLabelTemplate: String?
     ) {
+        self.screenMode = screenMode
         if let label = clearAllLabel, !label.isEmpty {
             self.clearAllLabel = label
         }
@@ -936,7 +978,7 @@ final class CornerStack {
             panel.orderOut(nil)
             return
         }
-        guard let screen = activeScreen() else { return }
+        guard let screen = targetScreen() else { return }
         let visible = screen.visibleFrame
 
         let showExpanded = expanded && entries.count > 1
@@ -1233,6 +1275,7 @@ final class BannerManager {
         let id = cmd.id ?? UUID().uuidString
         let groupId = cmd.groupId
         let position = BannerPosition(rawValue: cmd.position ?? "top-left") ?? .topLeft
+        let screenMode = ScreenTargetMode(rawValue: cmd.screen ?? "largest") ?? .largest
         let duration = max(0, cmd.durationSeconds ?? 0)
         let title = (cmd.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = title.isEmpty ? "Orca" : title
@@ -1254,12 +1297,18 @@ final class BannerManager {
             accent: cmd.accent,
             icon: icon,
             duration: duration,
+            screenMode: screenMode,
             clearAllLabel: cmd.clearAllLabel,
             moreLabelTemplate: cmd.moreLabelTemplate
         )
 
         if cmd.sound != false {
             playSound(accent: cmd.accent)
+        }
+    }
+    func handleScreenParametersChanged() {
+        for corner in stacks.values {
+            corner.handleScreenParametersChanged()
         }
     }
 }
@@ -1270,6 +1319,13 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
     private let manager = BannerManager()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.manager.handleScreenParametersChanged()
+        }
         emitEvent(["type": "ready"])
         startStdinReader()
     }

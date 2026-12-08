@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "workspace-all-done-notify",
   "name": "Workspace All-Done Notify",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Batch agent completion notifications per tab (default), per workspace, or globally — with a persistent top-left macOS floating stack that collapses multiple alerts and expands on hover, plus manual-only filtering, reply summary, and click-to-focus routing.",
   "author": {
     "name": "apple-ouyang",
@@ -169,6 +169,23 @@
           "Top-right",
           "Bottom-left",
           "Bottom-right"
+        ]
+      },
+      {
+        "key": "overlayScreen",
+        "title": "Floating banner display",
+        "description": "Which monitor to place the macOS floating banner on when multiple displays are connected.",
+        "type": "string",
+        "default": "largest",
+        "enum": [
+          "largest",
+          "mouse",
+          "main"
+        ],
+        "enumLabels": [
+          "Largest display (default)",
+          "Display with mouse cursor",
+          "Primary display"
         ]
       },
       {

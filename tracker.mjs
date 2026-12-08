@@ -3,6 +3,7 @@ export const ATTENTION_AGENT_STATES = new Set(['blocked', 'waiting'])
 export const DEFAULT_SETTLE_DELAY_SECONDS = 3
 export const DEFAULT_OVERLAY_DURATION_SECONDS = 0
 export const OVERLAY_POSITIONS = ['top-left', 'top-right', 'bottom-right', 'bottom-left']
+export const OVERLAY_SCREENS = ['largest', 'mouse', 'main']
 export const MAX_HISTORY_ENTRIES = 30
 
 const SYNTHETIC_PANE_PREFIXES = new Set(['session', 'chat', 'terminal', 'agent'])
@@ -27,6 +28,9 @@ export function normalizeConfig(raw = {}) {
   const overlayPosition = OVERLAY_POSITIONS.includes(raw.overlayPosition)
     ? raw.overlayPosition
     : 'top-left'
+  const overlayScreen = OVERLAY_SCREENS.includes(raw.overlayScreen)
+    ? raw.overlayScreen
+    : 'largest'
   const overlayDurationSeconds =
     typeof raw.overlayDurationSeconds === 'number' && Number.isFinite(raw.overlayDurationSeconds)
       ? Math.min(60, Math.max(0, Math.round(raw.overlayDurationSeconds)))
@@ -40,6 +44,7 @@ export function normalizeConfig(raw = {}) {
     suppressWhenFocused: raw.suppressWhenFocused !== false,
     deliveryMode,
     overlayPosition,
+    overlayScreen,
     overlayDurationSeconds,
     paused: raw.paused === true
   }

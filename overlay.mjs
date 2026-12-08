@@ -22,8 +22,14 @@ export const VALID_OVERLAY_POSITIONS = new Set([
   'bottom-right'
 ])
 
+export const VALID_OVERLAY_SCREENS = new Set(['largest', 'mouse', 'main'])
+
 export function normalizeOverlayPosition(value) {
   return VALID_OVERLAY_POSITIONS.has(value) ? value : 'top-left'
+}
+
+export function normalizeOverlayScreen(value) {
+  return VALID_OVERLAY_SCREENS.has(value) ? value : 'largest'
 }
 
 export function resolveSwiftcPath(options = {}) {
@@ -324,6 +330,7 @@ export function createMacOverlayManager(options = {}) {
     body,
     groupId,
     position = 'top-left',
+    screen = 'largest',
     durationSeconds = 0,
     accent = 'normal',
     sound = true,
@@ -344,6 +351,7 @@ export function createMacOverlayManager(options = {}) {
       subtitle: subtitle ? String(subtitle) : undefined,
       body: body ? String(body) : undefined,
       position: normalizeOverlayPosition(position),
+      screen: normalizeOverlayScreen(screen),
       durationSeconds:
         typeof durationSeconds === 'number' && Number.isFinite(durationSeconds)
           ? Math.max(0, Math.min(60, durationSeconds))

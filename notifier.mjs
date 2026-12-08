@@ -3,7 +3,11 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import http from 'node:http'
 import { promisify } from 'node:util'
-import { createMacOverlayManager, normalizeOverlayPosition } from './overlay.mjs'
+import {
+  createMacOverlayManager,
+  normalizeOverlayPosition,
+  normalizeOverlayScreen
+} from './overlay.mjs'
 import { resolveOrcaCliPath } from './summary.mjs'
 
 const execFileAsync = promisify(execFileCallback)
@@ -181,6 +185,7 @@ export function createDesktopNotifier(options = {}) {
     focusTarget,
     deliveryMode = 'overlay',
     overlayPosition = 'top-left',
+    overlayScreen = 'largest',
     overlayDurationSeconds = 0,
     accent = 'normal',
     clearAllLabel,
@@ -199,6 +204,7 @@ export function createDesktopNotifier(options = {}) {
           body,
           groupId,
           position: normalizeOverlayPosition(overlayPosition),
+          screen: normalizeOverlayScreen(overlayScreen),
           durationSeconds: overlayDurationSeconds,
           accent,
           sound: true,

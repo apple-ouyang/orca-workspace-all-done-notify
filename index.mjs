@@ -521,6 +521,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
         focusTarget: focusInfo,
         deliveryMode: config.deliveryMode,
         overlayPosition: config.overlayPosition,
+        overlayScreen: config.overlayScreen,
         overlayDurationSeconds: config.overlayDurationSeconds,
         accent: kind === 'attention' ? 'attention' : 'normal',
         clearAllLabel: zh ? '清空全部' : 'Clear all',

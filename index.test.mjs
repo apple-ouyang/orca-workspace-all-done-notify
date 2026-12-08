@@ -8,7 +8,7 @@ import {
   createDesktopNotifier,
   sanitizeTerminalNotifierText
 } from './notifier.mjs'
-import { createMacOverlayManager, normalizeOverlayPosition } from './overlay.mjs'
+import { createMacOverlayManager, normalizeOverlayPosition, normalizeOverlayScreen } from './overlay.mjs'
 import {
   applyRichSummaryToNotification,
   cleanSummaryText,
@@ -1442,26 +1442,32 @@ test('normalizeConfig defaults to top-left floating banner and clamps overlay se
   const defaults = normalizeConfig()
   assert.equal(defaults.deliveryMode, 'overlay')
   assert.equal(defaults.overlayPosition, 'top-left')
+  assert.equal(defaults.overlayScreen, 'largest')
   assert.equal(defaults.overlayDurationSeconds, 0)
 
   const custom = normalizeConfig({
     deliveryMode: 'auto',
     overlayPosition: 'bottom-right',
+    overlayScreen: 'mouse',
     overlayDurationSeconds: 12
   })
   assert.equal(custom.deliveryMode, 'auto')
   assert.equal(custom.overlayPosition, 'bottom-right')
+  assert.equal(custom.overlayScreen, 'mouse')
   assert.equal(custom.overlayDurationSeconds, 12)
 
   const clamped = normalizeConfig({
     deliveryMode: 'invalid',
     overlayPosition: 'center',
+    overlayScreen: 'external-only',
     overlayDurationSeconds: 999
   })
   assert.equal(clamped.deliveryMode, 'overlay')
   assert.equal(clamped.overlayPosition, 'top-left')
+  assert.equal(clamped.overlayScreen, 'largest')
   assert.equal(clamped.overlayDurationSeconds, 60)
   assert.equal(normalizeOverlayPosition('bogus'), 'top-left')
+  assert.equal(normalizeOverlayScreen('bogus'), 'largest')
 })
 
 test('macOS overlay manager sends JSON commands and routes click events back to onFocus', async () => {
@@ -1518,6 +1524,7 @@ test('macOS overlay manager sends JSON commands and routes click events back to 
     const sentPayload = JSON.parse(written[0].trim())
     assert.equal(sentPayload.type, 'show')
     assert.equal(sentPayload.position, 'top-left')
+    assert.equal(sentPayload.screen, 'largest')
     assert.equal(sentPayload.durationSeconds, 0)
     assert.equal(sentPayload.clearAllLabel, '清空全部')
     assert.equal(sentPayload.moreLabelTemplate, '+{n} 条')
