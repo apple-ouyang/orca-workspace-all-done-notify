@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 const execFileAsync = promisify(execFileCallback)
 const SUMMARY_MAX_LENGTH = 500
 const PS_TRUNCATION_THRESHOLD = 195
-const CLI_TIMEOUT_MS = 3_000
+const CLI_TIMEOUT_MS = 8_000
 
 const AGENT_DISPLAY_LABELS = {
   claude: 'Claude Code',
@@ -195,6 +195,27 @@ function classifyWorktreeAutoReason(worktree) {
   if (worktree.cliCreated === true) {
     return 'cli-worktree'
   }
+  const provenanceKind =
+    typeof worktree.creatorProvenance?.kind === 'string'
+      ? worktree.creatorProvenance.kind.trim().toLowerCase()
+      : ''
+  if (
+    provenanceKind === 'cli' ||
+    provenanceKind === 'agent' ||
+    provenanceKind === 'automation' ||
+    provenanceKind === 'bot'
+  ) {
+    return `${provenanceKind}-worktree`
+  }
+  if (
+    (typeof worktree.parentWorktreeId === 'string' && worktree.parentWorktreeId.trim().length > 0) ||
+    (typeof worktree.workspaceLineage?.parentWorkspaceKey === 'string' &&
+      worktree.workspaceLineage.parentWorkspaceKey.trim().length > 0) ||
+    (typeof worktree.workspaceLineage?.parentInstanceId === 'string' &&
+      worktree.workspaceLineage.parentInstanceId.trim().length > 0)
+  ) {
+    return 'child-worktree'
+  }
   return null
 }
 
@@ -308,23 +329,41 @@ function normalizeWorktreePsRows(parsed) {
       worktreeId ||
       null
     const worktreeAutoReason = classifyWorktreeAutoReason(wt)
+    const agents = Array.isArray(wt.agents) ? wt.agents : []
+    const classifiedAgents = agents
+      .filter((agent) => agent && typeof agent === 'object')
+      .map((agent) => ({
+        agent,
+        autoReason: classifyAgentAutoReason(agent, worktreeAutoReason)
+      }))
+    // If every tracked agent in a worktree is an orchestrated child worker, treat the worktree as AI-owned even if a transient pane drops out of ps.
+    const inferredWorktreeAutoReason =
+      worktreeAutoReason ??
+      (classifiedAgents.length > 0 && classifiedAgents.every((entry) => entry.autoReason !== null)
+        ? classifiedAgents[0].autoReason
+        : null)
+    const identityKey =
+      typeof wt.identity?.key === 'string' && wt.identity.key.trim().length > 0
+        ? wt.identity.key.trim()
+        : null
     const wtInfo = {
       worktreeId,
+      identityKey,
       repo,
       workspace,
-      autoReason: worktreeAutoReason
+      autoReason: inferredWorktreeAutoReason
     }
     if (worktreeId) {
       worktreeById.set(worktreeId, wtInfo)
     }
+    if (identityKey) {
+      worktreeById.set(identityKey, wtInfo)
+      worktreeById.set(`identity:${identityKey}`, wtInfo)
+    }
     if (typeof wt.path === 'string' && wt.path.trim()) {
       worktreeById.set(wt.path.trim(), wtInfo)
     }
-    const agents = Array.isArray(wt.agents) ? wt.agents : []
-    for (const agent of agents) {
-      if (!agent || typeof agent !== 'object') {
-        continue
-      }
+    for (const { agent, autoReason } of classifiedAgents) {
       agentRows.push({
         paneKey: agent.paneKey ?? null,
         orcaSessionId: agent.orcaSessionId ?? null,
@@ -341,7 +380,7 @@ function normalizeWorktreePsRows(parsed) {
         repo,
         workspace,
         worktreeId,
-        autoReason: classifyAgentAutoReason(agent, worktreeAutoReason)
+        autoReason
       })
     }
   }
@@ -390,7 +429,10 @@ export async function fetchRichAgentContext({
     } else if (Array.isArray(parsed?.result?.agents)) {
       agentRows = parsed.result.agents
     }
-  } catch {
+  } catch (err) {
+    orca?.log?.(
+      `[workspace-all-done-notify] orca worktree ps failed, falling back to agent list: ${err?.message ?? String(err)}`
+    )
     // Fall back to `orca agent list --json` on older CLI builds.
     try {
       const { stdout } = await execFile(cli, ['agent', 'list', '--json'], {

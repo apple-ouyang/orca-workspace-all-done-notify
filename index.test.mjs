@@ -1742,3 +1742,161 @@ test('focusTarget falls back to orca CLI when host API focus methods fail', asyn
 
   controller.dispose()
 })
+
+test('suppresses AI-dispatched native chat worker even when worktree ps fails and event omits sessionId', async () => {
+  const timers = createManualTimers()
+  const harness = createFakeOrca({
+    settings: {
+      uiLanguage: 'auto',
+      scope: 'tab',
+      manualOnly: true,
+      suppressWhenFocused: false,
+      deliveryMode: 'orca'
+    },
+    agentsByWorkspace: {
+      'identity:wt2:local:424a2e1d-dbe6-4e58-b194-c683b4891d03': [
+        {
+          terminalId: null,
+          sessionId: 'aa7a1c78-9623-4604-b412-851de65c4d48',
+          title: 'Track S62 Phase 2',
+          agent: 'antigravity',
+          state: 'done',
+          task: { title: 'Track S62 Phase 2 Derivation, Gate & Lean' }
+        }
+      ]
+    }
+  })
+
+  const controller = createAllDoneNotifyController(harness.orca, {
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    detectSystemLocale: false,
+    fetchRichAgentContext: async () => null
+  })
+  await controller.refresh()
+
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'identity:wt2:local:424a2e1d-dbe6-4e58-b194-c683b4891d03',
+    workspaceListId: 'identity:wt2:local:424a2e1d-dbe6-4e58-b194-c683b4891d03',
+    paneKey: 'structured-agent-session-aa7a1c78-9623-4604-b412-851de65c4d48:6fdd459a-0ece-4942-af64-d8f47eb3b318',
+    state: 'working',
+    receivedAt: 1000
+  })
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'identity:wt2:local:424a2e1d-dbe6-4e58-b194-c683b4891d03',
+    workspaceListId: 'identity:wt2:local:424a2e1d-dbe6-4e58-b194-c683b4891d03',
+    paneKey: 'structured-agent-session-aa7a1c78-9623-4604-b412-851de65c4d48:6fdd459a-0ece-4942-af64-d8f47eb3b318',
+    state: 'done',
+    receivedAt: 2000
+  })
+  await timers.flushAll()
+
+  assert.equal(harness.notifications.length, 0)
+  const history = controller.getSnapshot().history
+  assert.equal(history[0]?.status, 'suppressed-ai')
+  controller.dispose()
+})
+
+test('fetchRichAgentContext indexes identity:wt2 keys and flags child/lineage/all-worker worktrees as AI-spawned', async () => {
+  const psPayload = {
+    ok: true,
+    result: {
+      worktrees: [
+        {
+          worktreeId: '691aff32::/tmp/research/s62',
+          identity: { key: 'wt2:local:424a2e1d-dbe6-4e58-b194-c683b4891d03' },
+          repo: 'research',
+          displayName: 's62',
+          agents: [
+            {
+              paneKey: 'structured-agent-session-aa7a1c78:leaf1',
+              orcaSessionId: 'aa7a1c78',
+              agentType: 'antigravity',
+              state: 'working',
+              parentPaneKey: 'structured-agent-session-parent:leaf0',
+              taskTitle: 'Track S62'
+            }
+          ]
+        },
+        {
+          worktreeId: '691aff32::/tmp/research/child-lineage',
+          identity: { key: 'wt2:local:lineage-wt' },
+          repo: 'research',
+          displayName: 'child-lineage',
+          workspaceLineage: { parentWorkspaceKey: 'folder:bot-1' },
+          agents: []
+        }
+      ]
+    }
+  }
+
+  const fakeExec = async () => ({ stdout: JSON.stringify(psPayload) })
+  const dummyOrca = { host: { has: () => false } }
+
+  // Even if the completed transient pane is no longer in ps.agents, identity lookup finds the AI-owned worktree.
+  const inferred = await fetchRichAgentContext({
+    panes: [{ paneKey: 'structured-agent-session-transient:leaf9' }],
+    workspaceId: 'identity:wt2:local:424a2e1d-dbe6-4e58-b194-c683b4891d03',
+    orca: dummyOrca,
+    orcaCliPath: 'orca',
+    execFile: fakeExec
+  })
+  assert.equal(inferred.isAiSpawned, true)
+
+  const lineage = await fetchRichAgentContext({
+    panes: [{ paneKey: 'structured-agent-session-other:leaf2' }],
+    workspaceId: 'identity:wt2:local:lineage-wt',
+    orca: dummyOrca,
+    orcaCliPath: 'orca',
+    execFile: fakeExec
+  })
+  assert.equal(lineage.isAiSpawned, true)
+  assert.equal(lineage.aiSpawnReason, 'child-worktree')
+})
+
+test('controller detects macOS system Chinese locale before panel opens when uiLanguage=auto', async () => {
+  const timers = createManualTimers()
+  const harness = createFakeOrca({
+    settings: {
+      uiLanguage: 'auto',
+      scope: 'tab',
+      manualOnly: false,
+      suppressWhenFocused: false,
+      deliveryMode: 'orca'
+    }
+  })
+
+  const controller = createAllDoneNotifyController(harness.orca, {
+    platform: 'darwin',
+    hostLocale: '',
+    detectSystemLocale: true,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchRichAgentContext: async () => null,
+    execFile: async (cmd, args) => {
+      if (cmd === '/usr/bin/defaults' && args.includes('AppleLanguages')) {
+        return { stdout: '(\n    "zh-Hans-CN",\n    "en-US"\n)\n', stderr: '' }
+      }
+      return { stdout: '', stderr: '' }
+    }
+  })
+  await controller.refresh()
+
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    paneKey: 'tab-zh:leaf1',
+    state: 'working',
+    receivedAt: 1000
+  })
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    paneKey: 'tab-zh:leaf1',
+    state: 'done',
+    receivedAt: 2000
+  })
+  await timers.flushAll()
+
+  assert.equal(harness.notifications.length, 1)
+  assert.match(harness.notifications[0].body, /该 Tab 下所有任务与子 Agent 已完成/)
+  controller.dispose()
+})

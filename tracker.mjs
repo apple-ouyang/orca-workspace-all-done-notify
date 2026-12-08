@@ -78,6 +78,23 @@ export function normalizeWorkspaceKey(payload) {
   return null
 }
 
+export function extractSessionIdFromPaneKey(paneKey) {
+  if (typeof paneKey !== 'string' || !paneKey) {
+    return null
+  }
+  const structuredMatch = /^structured-agent-session-([^:]+):/.exec(paneKey)
+  if (structuredMatch) {
+    return structuredMatch[1]
+  }
+  if (paneKey.startsWith('session:') && paneKey.length > 'session:'.length) {
+    return paneKey.slice('session:'.length)
+  }
+  if (paneKey.startsWith('chat:') && paneKey.length > 'chat:'.length) {
+    return paneKey.slice('chat:'.length)
+  }
+  return null
+}
+
 /**
  * Derive a stable tab-level grouping key for a pane inside a workspace.
  * - Split terminal panes share `<tabId>:<leafId>` -> grouped by `tab:<tabId>`.
@@ -466,13 +483,16 @@ export function createWorkspaceCompletionTracker(options = {}) {
         return synthetic
       }
     }
-    if (candidate.sessionId) {
+    const candidateSessionId =
+      candidate.sessionId || extractSessionIdFromPaneKey(candidate.paneKey)
+    if (candidateSessionId) {
       for (const [key, pane] of ws.panes.entries()) {
-        if (pane.sessionId && pane.sessionId === candidate.sessionId) {
+        const paneSessionId = pane.sessionId || extractSessionIdFromPaneKey(key)
+        if (paneSessionId && paneSessionId === candidateSessionId) {
           return key
         }
       }
-      const synthetic = `session:${candidate.sessionId}`
+      const synthetic = `session:${candidateSessionId}`
       if (ws.panes.has(synthetic)) {
         return synthetic
       }
@@ -507,7 +527,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
         paneKey,
         tabGroupId,
         terminalId: item.terminalId ?? prev?.terminalId ?? null,
-        sessionId: item.sessionId ?? prev?.sessionId ?? null,
+        sessionId: item.sessionId ?? prev?.sessionId ?? extractSessionIdFromPaneKey(paneKey),
         title: item.title ?? prev?.title ?? item.agent ?? null,
         agent: item.agent ?? prev?.agent ?? null,
         isDispatchedTask: Boolean(item.task) || prev?.isDispatchedTask === true,
@@ -635,10 +655,13 @@ export function createWorkspaceCompletionTracker(options = {}) {
       paneKey: payload.paneKey,
       tabGroupId,
       terminalId: payload.terminalId ?? prev?.terminalId ?? null,
-      sessionId: payload.sessionId ?? prev?.sessionId ?? null,
+      sessionId: payload.sessionId ?? prev?.sessionId ?? extractSessionIdFromPaneKey(payload.paneKey),
       title: payload.title ?? prev?.title ?? null,
       agent: prev?.agent ?? null,
-      isDispatchedTask: prev?.isDispatchedTask === true,
+      isDispatchedTask:
+        Boolean(payload.task) ||
+        Boolean(payload.parentPaneKey) ||
+        prev?.isDispatchedTask === true,
       state: nextState,
       mainState,
       outcome,

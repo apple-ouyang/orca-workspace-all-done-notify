@@ -1,3 +1,5 @@
+import { execFile as execFileCallback } from 'node:child_process'
+import { promisify } from 'node:util'
 import { createDesktopNotifier } from './notifier.mjs'
 import { applyRichSummaryToNotification, fetchRichAgentContext } from './summary.mjs'
 import {
@@ -10,8 +12,21 @@ import {
   parseTabTargetKey
 } from './tracker.mjs'
 
+const execFileAsync = promisify(execFileCallback)
 const STATUS_BAR_ITEM_ID = 'all-done-pill'
 const RECONCILE_INTERVAL_MS = 15_000
+
+function detectSystemLocaleSync() {
+  const envLocale = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || ''
+  if (envLocale && !/^c(\.|$)|^posix(\.|$)/i.test(envLocale)) {
+    return envLocale.split('.')[0].replace('_', '-')
+  }
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().locale || ''
+  } catch {
+    return ''
+  }
+}
 
 export function formatStatusBarPill(snapshot, isZh) {
   const { config, summary } = snapshot
@@ -86,12 +101,44 @@ export function createAllDoneNotifyController(orca, options = {}) {
   const tracker = createWorkspaceCompletionTracker({ now: options.now })
 
   let config = normalizeConfig()
-  let hostLocale = typeof options.hostLocale === 'string' ? options.hostLocale : ''
+  let hostLocale =
+    typeof options.hostLocale === 'string'
+      ? options.hostLocale
+      : options.detectSystemLocale === false
+        ? ''
+        : detectSystemLocaleSync()
+  let hostLocaleExplicit = typeof options.hostLocale === 'string' && options.hostLocale.trim().length > 0
   const pendingTimers = new Map()
   const heldTargetChildren = new Map()
   const childToHeldTargets = new Map()
+  const knownAiWorkspaces = new Set()
   let reconcileTimer = null
   let disposed = false
+
+  async function detectMacOsLocaleIfNeeded() {
+    if (hostLocaleExplicit || options.detectSystemLocale === false) {
+      return
+    }
+    if ((options.platform ?? process.platform) !== 'darwin') {
+      return
+    }
+    if (hostLocale.toLowerCase().startsWith('zh')) {
+      return
+    }
+    try {
+      const { stdout } = await (options.execFile ?? execFileAsync)(
+        '/usr/bin/defaults',
+        ['read', '-g', 'AppleLanguages'],
+        { timeout: 1_500 }
+      )
+      const match = /"([A-Za-z0-9_-]+)"/.exec(stdout || '')
+      if (match && !hostLocaleExplicit) {
+        hostLocale = match[1]
+      }
+    } catch {
+      // Keep sync locale fallback.
+    }
+  }
 
   function clearHeldTarget(targetKey) {
     const children = heldTargetChildren.get(targetKey)
@@ -609,8 +656,14 @@ export function createAllDoneNotifyController(orca, options = {}) {
       Array.isArray(batch.panes) &&
       batch.panes.length > 0 &&
       batch.panes.every((pane) => pane.isDispatchedTask === true)
+    if (rich?.isAiSpawned === true && batch.workspaceId) {
+      knownAiWorkspaces.add(batch.workspaceId)
+    }
     const suppressedByManualOnly =
-      config.manualOnly && (rich?.isAiSpawned === true || allDispatchedLocally)
+      config.manualOnly &&
+      (rich?.isAiSpawned === true ||
+        allDispatchedLocally ||
+        (rich === null && batch.workspaceId && knownAiWorkspaces.has(batch.workspaceId)))
     const content = applyRichSummaryToNotification({
       baseTitle: batch.title,
       baseBody: batch.body,
@@ -755,6 +808,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
   }
 
   async function refresh() {
+    await detectMacOsLocaleIfNeeded()
     await loadConfig()
     await syncCatalogAndAgents()
     return pushUiState()
@@ -854,6 +908,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
   function setHostLocale(locale) {
     if (typeof locale === 'string' && locale.trim().length > 0) {
       hostLocale = locale.trim()
+      hostLocaleExplicit = true
     }
   }
 
