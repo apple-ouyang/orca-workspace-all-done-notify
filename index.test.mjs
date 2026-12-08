@@ -1442,16 +1442,16 @@ test('normalizeConfig defaults to top-left floating banner and clamps overlay se
   const defaults = normalizeConfig()
   assert.equal(defaults.deliveryMode, 'overlay')
   assert.equal(defaults.overlayPosition, 'top-left')
-  assert.equal(defaults.overlayDurationSeconds, 8)
+  assert.equal(defaults.overlayDurationSeconds, 0)
 
   const custom = normalizeConfig({
     deliveryMode: 'auto',
     overlayPosition: 'bottom-right',
-    overlayDurationSeconds: 0
+    overlayDurationSeconds: 12
   })
   assert.equal(custom.deliveryMode, 'auto')
   assert.equal(custom.overlayPosition, 'bottom-right')
-  assert.equal(custom.overlayDurationSeconds, 0)
+  assert.equal(custom.overlayDurationSeconds, 12)
 
   const clamped = normalizeConfig({
     deliveryMode: 'invalid',
@@ -1505,8 +1505,10 @@ test('macOS overlay manager sends JSON commands and routes click events back to 
       body: 'All tests passed.',
       groupId: 'tab-top-left',
       position: 'top-left',
-      durationSeconds: 10,
+      durationSeconds: 0,
       accent: 'normal',
+      clearAllLabel: '清空全部',
+      moreLabelTemplate: '+{n} 条',
       focusTarget: { workspaceId: 'ws-alpha', terminalId: 'term-99' }
     })
     assert.equal(res.delivered, true)
@@ -1516,7 +1518,9 @@ test('macOS overlay manager sends JSON commands and routes click events back to 
     const sentPayload = JSON.parse(written[0].trim())
     assert.equal(sentPayload.type, 'show')
     assert.equal(sentPayload.position, 'top-left')
-    assert.equal(sentPayload.durationSeconds, 10)
+    assert.equal(sentPayload.durationSeconds, 0)
+    assert.equal(sentPayload.clearAllLabel, '清空全部')
+    assert.equal(sentPayload.moreLabelTemplate, '+{n} 条')
     assert.equal(sentPayload.title, 'Fix login · my-app / main')
     assert.ok(typeof sentPayload.id === 'string' && sentPayload.id.length > 0)
 

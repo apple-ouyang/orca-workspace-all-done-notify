@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "workspace-all-done-notify",
   "name": "Workspace All-Done Notify",
-  "version": "1.5.0",
-  "description": "Batch agent completion notifications per tab (default), per workspace, or globally — with a non-activating macOS floating banner (default top-left, 4 corners), manual-only filtering, reply summary, and click-to-focus routing.",
+  "version": "1.6.0",
+  "description": "Batch agent completion notifications per tab (default), per workspace, or globally — with a persistent top-left macOS floating stack that collapses multiple alerts and expands on hover, plus manual-only filtering, reply summary, and click-to-focus routing.",
   "author": {
     "name": "apple-ouyang",
     "url": "https://github.com/apple-ouyang"
@@ -174,9 +174,9 @@
       {
         "key": "overlayDurationSeconds",
         "title": "Floating banner duration (seconds)",
-        "description": "Seconds before the floating banner auto-dismisses (hovering pauses the timer). Set to 0 to keep banners on screen until clicked or closed.",
+        "description": "0 (default) keeps banners pinned in the corner until clicked or dismissed — multiple banners automatically collapse into a compact deck and expand on hover. Set 1–60 to auto-dismiss after a delay.",
         "type": "integer",
-        "default": 8,
+        "default": 0,
         "minimum": 0,
         "maximum": 60
       },

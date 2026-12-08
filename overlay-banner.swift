@@ -15,9 +15,11 @@ struct IncomingCommand: Decodable {
     let accent: String?
     let sound: Bool?
     let iconPath: String?
+    let clearAllLabel: String?
+    let moreLabelTemplate: String?
 }
 
-enum BannerPosition: String {
+enum BannerPosition: String, CaseIterable {
     case topLeft = "top-left"
     case topRight = "top-right"
     case bottomLeft = "bottom-left"
@@ -44,9 +46,9 @@ func emitEvent(_ payload: [String: Any]) {
     }
 }
 
-// MARK: - Non-Activating Floating Panel
+// MARK: - Non-Activating Stack Panel
 
-final class BannerPanel: NSPanel {
+final class StackPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -61,11 +63,10 @@ final class BannerPanel: NSPanel {
         hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
         isMovable = false
         isReleasedWhenClosed = false
         ignoresMouseEvents = false
-        // Float above normal app windows and full-screen spaces without stealing focus or appearing in Cmd+Tab.
         level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 2)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
     }
@@ -118,11 +119,11 @@ final class CloseCircleButton: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let bgAlpha: CGFloat = hovered ? 0.22 : 0.08
+        let bgAlpha: CGFloat = hovered ? 0.24 : 0.09
         NSColor.labelColor.withAlphaComponent(bgAlpha).setFill()
         NSBezierPath(ovalIn: bounds).fill()
 
-        let strokeColor = NSColor.labelColor.withAlphaComponent(hovered ? 0.92 : 0.58)
+        let strokeColor = NSColor.labelColor.withAlphaComponent(hovered ? 0.94 : 0.62)
         strokeColor.setStroke()
         let path = NSBezierPath()
         path.lineWidth = 1.4
@@ -136,22 +137,89 @@ final class CloseCircleButton: NSView {
     }
 }
 
-// MARK: - Card View
+// MARK: - Clear-All Pill Bar (Shown when Expanded with 2+ Banners)
 
-final class BannerCardView: NSVisualEffectView {
+final class StackToolbarView: NSVisualEffectView {
+    var onClearAll: (() -> Void)?
+
+    private let countLabel = NSTextField(labelWithString: "")
+    private let clearButton = NSButton(title: "Clear all", target: nil, action: nil)
+
+    static let barHeight: CGFloat = 28
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        material = .popover
+        blendingMode = .behindWindow
+        state = .active
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.75
+
+        countLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        countLabel.textColor = .secondaryLabelColor
+        addSubview(countLabel)
+
+        clearButton.isBordered = false
+        clearButton.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        clearButton.contentTintColor = .labelColor
+        clearButton.target = self
+        clearButton.action = #selector(handleClearAll)
+        addSubview(clearButton)
+
+        updateColors()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.borderColor = (isDark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.11)).cgColor
+    }
+
+    @objc private func handleClearAll() {
+        onClearAll?()
+    }
+
+    func configure(count: Int, clearAllLabel: String, width: CGFloat) {
+        countLabel.stringValue = "\(count)"
+        clearButton.title = clearAllLabel
+        clearButton.sizeToFit()
+        let btnW = max(56, clearButton.frame.width + 10)
+        countLabel.frame = NSRect(x: 12, y: 6, width: width - btnW - 24, height: 16)
+        clearButton.frame = NSRect(x: width - btnW - 8, y: 4, width: btnW, height: 20)
+    }
+}
+
+// MARK: - Card View (Shadow wrapper + Frosted Glass Inner Card)
+
+final class BannerCardView: NSView {
     var onClick: (() -> Void)?
     var onClose: (() -> Void)?
     var onRightClick: (() -> Void)?
-    var onHoverChanged: ((Bool) -> Void)?
 
+    private let glassView = NSVisualEffectView()
     private let accentBar = NSView()
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
+    private let stackBadge = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
     private let closeButton = CloseCircleButton()
-    private var tracking: NSTrackingArea?
     private var isAttention = false
+    private var currentWidth: CGFloat = BannerCardView.cardWidth
+    private var currentHeight: CGFloat = 80
+    private var storedSubtitle: String = ""
+    private var storedBody: String = ""
+    private var badgeText: String = ""
 
     static let cardWidth: CGFloat = 360
     private static let horizontalPadding: CGFloat = 14
@@ -162,48 +230,66 @@ final class BannerCardView: NSVisualEffectView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        material = .popover
-        blendingMode = .behindWindow
-        state = .active
         wantsLayer = true
-        layer?.cornerRadius = 14
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.75
+        layer?.masksToBounds = false
+
+        let shadow = NSShadow()
+        shadow.shadowBlurRadius = 12
+        shadow.shadowOffset = NSSize(width: 0, height: -4)
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.24)
+        self.shadow = shadow
+
+        glassView.material = .popover
+        glassView.blendingMode = .behindWindow
+        glassView.state = .active
+        glassView.wantsLayer = true
+        glassView.layer?.cornerRadius = 14
+        glassView.layer?.masksToBounds = true
+        glassView.layer?.borderWidth = 0.75
+        addSubview(glassView)
 
         accentBar.wantsLayer = true
-        addSubview(accentBar)
+        glassView.addSubview(accentBar)
 
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.wantsLayer = true
         iconView.layer?.cornerRadius = 8
         iconView.layer?.masksToBounds = true
-        addSubview(iconView)
+        glassView.addSubview(iconView)
 
         titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
         titleLabel.cell?.truncatesLastVisibleLine = true
-        addSubview(titleLabel)
+        glassView.addSubview(titleLabel)
+
+        stackBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        stackBadge.alignment = .center
+        stackBadge.wantsLayer = true
+        stackBadge.layer?.cornerRadius = 8
+        stackBadge.layer?.masksToBounds = true
+        stackBadge.isHidden = true
+        glassView.addSubview(stackBadge)
 
         subtitleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         subtitleLabel.textColor = .secondaryLabelColor
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.maximumNumberOfLines = 1
         subtitleLabel.cell?.truncatesLastVisibleLine = true
-        addSubview(subtitleLabel)
+        glassView.addSubview(subtitleLabel)
 
         bodyLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
         bodyLabel.textColor = NSColor.labelColor.withAlphaComponent(0.88)
         bodyLabel.lineBreakMode = .byTruncatingTail
         bodyLabel.maximumNumberOfLines = 3
         bodyLabel.cell?.truncatesLastVisibleLine = true
-        addSubview(bodyLabel)
+        glassView.addSubview(bodyLabel)
 
         closeButton.onClose = { [weak self] in
             self?.onClose?()
         }
-        addSubview(closeButton)
+        glassView.addSubview(closeButton)
 
         updateAppearanceColors()
     }
@@ -222,13 +308,166 @@ final class BannerCardView: NSVisualEffectView {
         if isAttention {
             let color = NSColor.systemOrange
             accentBar.layer?.backgroundColor = color.cgColor
-            layer?.borderColor = color.withAlphaComponent(isDark ? 0.55 : 0.45).cgColor
+            glassView.layer?.borderColor = color.withAlphaComponent(isDark ? 0.58 : 0.48).cgColor
         } else {
             let color = NSColor.systemGreen
             accentBar.layer?.backgroundColor = color.withAlphaComponent(0.85).cgColor
-            layer?.borderColor = (isDark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.11)).cgColor
+            glassView.layer?.borderColor = (isDark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.12)).cgColor
+        }
+        stackBadge.textColor = isDark ? NSColor.white.withAlphaComponent(0.92) : NSColor.black.withAlphaComponent(0.78)
+        stackBadge.layer?.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.09)).cgColor
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = glassView.convert(event.locationInWindow, from: nil)
+        if closeButton.frame.contains(point) {
+            onClose?()
+            return
+        }
+        onClick?()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onRightClick?()
+    }
+
+    func setCollapsedBadge(_ text: String?) {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if badgeText == trimmed { return }
+        badgeText = trimmed
+        stackBadge.stringValue = trimmed
+        stackBadge.isHidden = trimmed.isEmpty
+        layoutContents(width: currentWidth, height: currentHeight)
+    }
+
+    func configure(
+        title: String,
+        subtitle: String?,
+        body: String?,
+        accent: String?,
+        icon: NSImage?
+    ) -> CGFloat {
+        isAttention = (accent == "attention")
+        updateAppearanceColors()
+
+        titleLabel.stringValue = title
+        storedSubtitle = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        subtitleLabel.stringValue = storedSubtitle
+        subtitleLabel.isHidden = storedSubtitle.isEmpty
+
+        storedBody = body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        bodyLabel.stringValue = storedBody
+        bodyLabel.isHidden = storedBody.isEmpty
+
+        if let icon = icon {
+            iconView.image = icon
+        } else if let symbol = NSImage(
+            systemSymbolName: isAttention ? "exclamationmark.triangle.fill" : "bell.fill",
+            accessibilityDescription: nil
+        ) {
+            iconView.image = symbol
+            iconView.contentTintColor = isAttention ? .systemOrange : .controlAccentColor
+        }
+
+        let measured = measureHeight(forWidth: Self.cardWidth)
+        currentWidth = Self.cardWidth
+        currentHeight = measured
+        layoutContents(width: currentWidth, height: currentHeight)
+        return measured
+    }
+
+    func measureHeight(forWidth width: CGFloat) -> CGFloat {
+        let textX = Self.horizontalPadding + 4 + Self.iconSize + Self.iconGap
+        let textMaxWidth = max(120, width - textX - Self.horizontalPadding)
+
+        let titleHeight: CGFloat = 17
+        let subtitleHeight: CGFloat = storedSubtitle.isEmpty ? 0 : 15
+
+        var bodyHeight: CGFloat = 0
+        if !storedBody.isEmpty {
+            let attrs: [NSAttributedString.Key: Any] = [.font: bodyLabel.font ?? NSFont.systemFont(ofSize: 12)]
+            let bounding = (storedBody as NSString).boundingRect(
+                with: NSSize(width: textMaxWidth, height: 1000),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: attrs
+            )
+            bodyHeight = min(ceil(bounding.height) + 2, 50)
+        }
+
+        var contentHeight = titleHeight
+        if subtitleHeight > 0 { contentHeight += 2 + subtitleHeight }
+        if bodyHeight > 0 { contentHeight += 4 + bodyHeight }
+
+        return max(Self.iconSize + Self.verticalPadding * 2, contentHeight + Self.verticalPadding * 2)
+    }
+
+    override func layout() {
+        super.layout()
+        if bounds.width > 10 && bounds.height > 10 {
+            currentWidth = bounds.width
+            currentHeight = bounds.height
+            layoutContents(width: bounds.width, height: bounds.height)
         }
     }
+
+    private func layoutContents(width: CGFloat, height: CGFloat) {
+        glassView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        accentBar.frame = NSRect(x: 0, y: 0, width: 3.5, height: height)
+        iconView.frame = NSRect(
+            x: Self.horizontalPadding + 3,
+            y: height - Self.verticalPadding - Self.iconSize,
+            width: Self.iconSize,
+            height: Self.iconSize
+        )
+        closeButton.frame = NSRect(
+            x: width - Self.horizontalPadding - Self.closeSize,
+            y: height - Self.verticalPadding - Self.closeSize + 2,
+            width: Self.closeSize,
+            height: Self.closeSize
+        )
+
+        let textX = Self.horizontalPadding + 4 + Self.iconSize + Self.iconGap
+        var badgeWidth: CGFloat = 0
+        if !badgeText.isEmpty {
+            let attrs: [NSAttributedString.Key: Any] = [.font: stackBadge.font ?? NSFont.systemFont(ofSize: 10.5, weight: .semibold)]
+            let size = (badgeText as NSString).size(withAttributes: attrs)
+            badgeWidth = ceil(size.width) + 12
+            stackBadge.frame = NSRect(
+                x: closeButton.frame.minX - badgeWidth - 6,
+                y: height - Self.verticalPadding - 17,
+                width: badgeWidth,
+                height: 17
+            )
+        }
+
+        let rightReserved = Self.horizontalPadding + Self.closeSize + 8 + (badgeWidth > 0 ? badgeWidth + 6 : 0)
+        let titleMaxWidth = max(60, width - textX - rightReserved)
+        let textMaxWidth = max(100, width - textX - Self.horizontalPadding)
+
+        let titleHeight: CGFloat = 17
+        let subtitleHeight: CGFloat = storedSubtitle.isEmpty ? 0 : 15
+
+        var cursorY = height - Self.verticalPadding - titleHeight
+        titleLabel.frame = NSRect(x: textX, y: cursorY, width: titleMaxWidth, height: titleHeight)
+
+        if subtitleHeight > 0 {
+            cursorY -= (2 + subtitleHeight)
+            subtitleLabel.frame = NSRect(x: textX, y: cursorY, width: textMaxWidth, height: subtitleHeight)
+        }
+        if !storedBody.isEmpty {
+            let bodyH = max(16, cursorY - 4 - Self.verticalPadding)
+            bodyLabel.frame = NSRect(x: textX, y: Self.verticalPadding, width: textMaxWidth, height: bodyH)
+        }
+    }
+}
+
+// MARK: - Hover-Aware Root Container
+
+final class StackContainerView: NSView {
+    var onHoverChanged: ((Bool) -> Void)?
+    private var tracking: NSTrackingArea?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -252,146 +491,575 @@ final class BannerCardView: NSVisualEffectView {
     override func mouseExited(with event: NSEvent) {
         onHoverChanged?(false)
     }
-
-    override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        if closeButton.frame.contains(point) {
-            onClose?()
-            return
-        }
-        onClick?()
-    }
-
-    override func rightMouseDown(with event: NSEvent) {
-        onRightClick?()
-    }
-
-    func configure(
-        title: String,
-        subtitle: String?,
-        body: String?,
-        accent: String?,
-        icon: NSImage?
-    ) -> CGFloat {
-        isAttention = (accent == "attention")
-        updateAppearanceColors()
-
-        titleLabel.stringValue = title
-        let trimmedSubtitle = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        subtitleLabel.stringValue = trimmedSubtitle
-        subtitleLabel.isHidden = trimmedSubtitle.isEmpty
-
-        let trimmedBody = body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        bodyLabel.stringValue = trimmedBody
-        bodyLabel.isHidden = trimmedBody.isEmpty
-
-        if let icon = icon {
-            iconView.image = icon
-        } else if let symbol = NSImage(systemSymbolName: isAttention ? "exclamationmark.triangle.fill" : "bell.fill", accessibilityDescription: nil) {
-            iconView.image = symbol
-            iconView.contentTintColor = isAttention ? .systemOrange : .controlAccentColor
-        }
-
-        let textX = Self.horizontalPadding + 4 + Self.iconSize + Self.iconGap
-        let closeMargin: CGFloat = 8
-        let titleMaxWidth = Self.cardWidth - textX - Self.horizontalPadding - Self.closeSize - closeMargin
-        let textMaxWidth = Self.cardWidth - textX - Self.horizontalPadding
-
-        let titleHeight: CGFloat = 17
-        let subtitleHeight: CGFloat = trimmedSubtitle.isEmpty ? 0 : 15
-
-        var bodyHeight: CGFloat = 0
-        if !trimmedBody.isEmpty {
-            let attrs: [NSAttributedString.Key: Any] = [.font: bodyLabel.font ?? NSFont.systemFont(ofSize: 12)]
-            let bounding = (trimmedBody as NSString).boundingRect(
-                with: NSSize(width: textMaxWidth, height: 1000),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: attrs
-            )
-            // Cap at 3 lines (~50pt).
-            bodyHeight = min(ceil(bounding.height) + 2, 50)
-        }
-
-        var contentHeight = titleHeight
-        if subtitleHeight > 0 {
-            contentHeight += 2 + subtitleHeight
-        }
-        if bodyHeight > 0 {
-            contentHeight += 4 + bodyHeight
-        }
-
-        let totalHeight = max(Self.iconSize + Self.verticalPadding * 2, contentHeight + Self.verticalPadding * 2)
-        frame = NSRect(x: 0, y: 0, width: Self.cardWidth, height: totalHeight)
-
-        accentBar.frame = NSRect(x: 0, y: 0, width: 3.5, height: totalHeight)
-        iconView.frame = NSRect(
-            x: Self.horizontalPadding + 3,
-            y: totalHeight - Self.verticalPadding - Self.iconSize,
-            width: Self.iconSize,
-            height: Self.iconSize
-        )
-        closeButton.frame = NSRect(
-            x: Self.cardWidth - Self.horizontalPadding - Self.closeSize,
-            y: totalHeight - Self.verticalPadding - Self.closeSize + 2,
-            width: Self.closeSize,
-            height: Self.closeSize
-        )
-
-        var cursorY = totalHeight - Self.verticalPadding - titleHeight
-        titleLabel.frame = NSRect(x: textX, y: cursorY, width: titleMaxWidth, height: titleHeight)
-
-        if subtitleHeight > 0 {
-            cursorY -= (2 + subtitleHeight)
-            subtitleLabel.frame = NSRect(x: textX, y: cursorY, width: textMaxWidth, height: subtitleHeight)
-        }
-        if bodyHeight > 0 {
-            cursorY -= (4 + bodyHeight)
-            bodyLabel.frame = NSRect(x: textX, y: cursorY, width: textMaxWidth, height: bodyHeight)
-        }
-
-        return totalHeight
-    }
 }
 
-// MARK: - Banner Controller
+// MARK: - Corner Stack Controller
 
 final class BannerEntry {
     var id: String
     let groupId: String?
-    let position: BannerPosition
-    let panel: BannerPanel
     let cardView: BannerCardView
     var height: CGFloat
     var remainingDuration: TimeInterval
     var timerStart: Date?
     var dismissTimer: Timer?
-    var hovered = false
 
     init(
         id: String,
         groupId: String?,
-        position: BannerPosition,
-        panel: BannerPanel,
         cardView: BannerCardView,
         height: CGFloat,
         duration: TimeInterval
     ) {
         self.id = id
         self.groupId = groupId
-        self.position = position
-        self.panel = panel
         self.cardView = cardView
         self.height = height
         self.remainingDuration = duration
     }
 }
 
+final class CornerStack {
+    let position: BannerPosition
+    private let panel: StackPanel
+    private let container: StackContainerView
+    private let toolbar = StackToolbarView(frame: .zero)
+    private var entries: [BannerEntry] = [] // Index 0 = newest (front of collapsed stack)
+    private var expanded = false
+    private var isHovered = false
+    private var collapseTimer: Timer?
+    private var hoverWatchdog: Timer?
+    private var clearAllLabel = "Clear all"
+    private var moreLabelTemplate = "+{n}"
+
+    private let maxStoredEntries = 12
+    private let maxExpandedVisible = 7
+    private let maxCollapsedPeeks = 2
+    private let peekStepY: CGFloat = 10
+    private let peekInsetX: CGFloat = 9
+    private let shadowPadX: CGFloat = 14
+    private let shadowPadY: CGFloat = 14
+    private let edgeInset: CGFloat = 12
+    private let stackSpacing: CGFloat = 8
+
+    init(position: BannerPosition) {
+        self.position = position
+        self.panel = StackPanel(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100))
+        self.container = StackContainerView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        self.container.autoresizingMask = [.width, .height]
+        self.container.wantsLayer = true
+        self.panel.contentView = self.container
+
+        self.toolbar.isHidden = true
+        self.toolbar.onClearAll = { [weak self] in
+            self?.dismissAll(reason: "clear-all")
+        }
+        self.container.addSubview(self.toolbar)
+
+        self.container.onHoverChanged = { [weak self] hovered in
+            self?.handleHoverChanged(hovered)
+        }
+    }
+
+    var isEmpty: Bool { entries.isEmpty }
+
+    private func activeScreen() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        if let hit = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
+            return hit
+        }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    func upsert(
+        id: String,
+        groupId: String?,
+        title: String,
+        subtitle: String?,
+        body: String?,
+        accent: String?,
+        icon: NSImage?,
+        duration: TimeInterval,
+        clearAllLabel: String?,
+        moreLabelTemplate: String?
+    ) {
+        if let label = clearAllLabel, !label.isEmpty {
+            self.clearAllLabel = label
+        }
+        if let tpl = moreLabelTemplate, !tpl.isEmpty {
+            self.moreLabelTemplate = tpl
+        }
+
+        if let groupId = groupId, !groupId.isEmpty,
+           let existingIndex = entries.firstIndex(where: { $0.groupId == groupId })
+        {
+            let existing = entries.remove(at: existingIndex)
+            let previousId = existing.id
+            existing.id = id
+            if previousId != id {
+                emitEvent(["type": "dismiss", "id": previousId, "reason": "replaced"])
+            }
+            existing.height = existing.cardView.configure(
+                title: title,
+                subtitle: subtitle,
+                body: body,
+                accent: accent,
+                icon: icon
+            )
+            existing.remainingDuration = duration
+            entries.insert(existing, at: 0)
+            rebindCallbacks(for: existing)
+            scheduleTimer(for: existing)
+            relayout(animated: true)
+            return
+        }
+
+        while entries.count >= maxStoredEntries {
+            if let oldest = entries.last {
+                dismiss(id: oldest.id, reason: "overflow", animated: false)
+            } else {
+                break
+            }
+        }
+
+        let cardView = BannerCardView(frame: NSRect(x: shadowPadX, y: shadowPadY, width: BannerCardView.cardWidth, height: 80))
+        let height = cardView.configure(
+            title: title,
+            subtitle: subtitle,
+            body: body,
+            accent: accent,
+            icon: icon
+        )
+        cardView.alphaValue = 0
+
+        let entry = BannerEntry(
+            id: id,
+            groupId: groupId,
+            cardView: cardView,
+            height: height,
+            duration: duration
+        )
+        rebindCallbacks(for: entry)
+        container.addSubview(cardView)
+        entries.insert(entry, at: 0)
+
+        scheduleTimer(for: entry)
+        relayout(animated: true, newlyInsertedId: id)
+    }
+
+    func contains(id: String) -> Bool {
+        entries.contains(where: { $0.id == id })
+    }
+
+    func containsGroup(_ groupId: String) -> Bool {
+        entries.contains(where: { $0.groupId == groupId })
+    }
+
+    func dismiss(id: String, reason: String, animated: Bool = true) {
+        guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
+        let entry = entries.remove(at: idx)
+        entry.dismissTimer?.invalidate()
+        entry.dismissTimer = nil
+
+        if reason != "click" {
+            emitEvent(["type": "dismiss", "id": entry.id, "reason": reason])
+        }
+
+        if entries.count <= 1 {
+            expanded = false
+            hoverWatchdog?.invalidate()
+            hoverWatchdog = nil
+        }
+
+        if animated {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.14
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                entry.cardView.animator().alphaValue = 0
+            }, completionHandler: {
+                DispatchQueue.main.async {
+                    entry.cardView.removeFromSuperview()
+                }
+            })
+        } else {
+            entry.cardView.removeFromSuperview()
+        }
+
+        relayout(animated: animated)
+    }
+
+    func dismissByGroup(_ groupId: String, reason: String) {
+        if let entry = entries.first(where: { $0.groupId == groupId }) {
+            dismiss(id: entry.id, reason: reason, animated: false)
+        }
+    }
+
+    func dismissAll(reason: String) {
+        collapseTimer?.invalidate()
+        collapseTimer = nil
+        hoverWatchdog?.invalidate()
+        hoverWatchdog = nil
+        expanded = false
+        isHovered = false
+        let current = entries
+        entries.removeAll()
+        for entry in current {
+            entry.dismissTimer?.invalidate()
+            entry.dismissTimer = nil
+            emitEvent(["type": "dismiss", "id": entry.id, "reason": reason])
+            entry.cardView.removeFromSuperview()
+        }
+        toolbar.isHidden = true
+        panel.orderOut(nil)
+    }
+
+    private func rebindCallbacks(for entry: BannerEntry) {
+        entry.cardView.onClick = { [weak self, weak entry] in
+            guard let self = self, let entry = entry else { return }
+            // Clicking a peeked card underneath while collapsed expands first so user never misclicks a hidden item.
+            if !self.expanded && self.entries.count > 1 && self.entries.first?.id != entry.id {
+                self.expandNow()
+                return
+            }
+            emitEvent(["type": "click", "id": entry.id])
+            self.dismiss(id: entry.id, reason: "click")
+        }
+        entry.cardView.onClose = { [weak self, weak entry] in
+            guard let entry = entry else { return }
+            self?.dismiss(id: entry.id, reason: "close")
+        }
+        entry.cardView.onRightClick = { [weak self, weak entry] in
+            guard let entry = entry else { return }
+            self?.dismiss(id: entry.id, reason: "right-click")
+        }
+    }
+
+    private func handleHoverChanged(_ hovered: Bool) {
+        isHovered = hovered
+        if hovered {
+            collapseTimer?.invalidate()
+            collapseTimer = nil
+            pauseAllTimers()
+            if entries.count > 1 && !expanded {
+                expandNow()
+            }
+        } else {
+            resumeAllTimers()
+            if expanded {
+                scheduleCollapseCheck()
+            }
+        }
+    }
+
+    private func expandNow() {
+        guard entries.count > 1 else { return }
+        expanded = true
+        startHoverWatchdog()
+        relayout(animated: true)
+    }
+
+    private func startHoverWatchdog() {
+        hoverWatchdog?.invalidate()
+        hoverWatchdog = Timer.scheduledTimer(withTimeInterval: 0.30, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            guard self.expanded else {
+                self.hoverWatchdog?.invalidate()
+                self.hoverWatchdog = nil
+                return
+            }
+            let mouse = NSEvent.mouseLocation
+            let graceRect = self.panel.frame.insetBy(dx: -18, dy: -18)
+            if !NSMouseInRect(mouse, graceRect, false) {
+                self.isHovered = false
+                self.expanded = false
+                self.hoverWatchdog?.invalidate()
+                self.hoverWatchdog = nil
+                self.resumeAllTimers()
+                self.relayout(animated: true)
+            }
+        }
+    }
+
+    private func scheduleCollapseCheck() {
+        collapseTimer?.invalidate()
+        collapseTimer = Timer.scheduledTimer(withTimeInterval: 0.28, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            let mouse = NSEvent.mouseLocation
+            let graceRect = self.panel.frame.insetBy(dx: -18, dy: -18)
+            if NSMouseInRect(mouse, graceRect, false) {
+                // Mouse moved back in during grace period; keep expanded.
+                self.isHovered = true
+                return
+            }
+            self.isHovered = false
+            if self.expanded {
+                self.expanded = false
+                self.hoverWatchdog?.invalidate()
+                self.hoverWatchdog = nil
+                self.relayout(animated: true)
+            }
+        }
+    }
+
+    private func pauseAllTimers() {
+        let now = Date()
+        for entry in entries where entry.remainingDuration > 0 {
+            if let start = entry.timerStart {
+                entry.remainingDuration = max(1.5, entry.remainingDuration - now.timeIntervalSince(start))
+            }
+            entry.dismissTimer?.invalidate()
+            entry.dismissTimer = nil
+            entry.timerStart = nil
+        }
+    }
+
+    private func resumeAllTimers() {
+        for entry in entries where entry.remainingDuration > 0 {
+            scheduleTimer(for: entry)
+        }
+    }
+
+    private func scheduleTimer(for entry: BannerEntry) {
+        entry.dismissTimer?.invalidate()
+        entry.dismissTimer = nil
+        entry.timerStart = nil
+        guard entry.remainingDuration > 0, !isHovered else { return }
+        entry.timerStart = Date()
+        let entryId = entry.id
+        entry.dismissTimer = Timer.scheduledTimer(withTimeInterval: entry.remainingDuration, repeats: false) { [weak self] _ in
+            self?.dismiss(id: entryId, reason: "timeout")
+        }
+    }
+
+    private func formatMoreBadge(extraCount: Int) -> String {
+        if moreLabelTemplate.contains("{n}") {
+            return moreLabelTemplate.replacingOccurrences(of: "{n}", with: "\(extraCount)")
+        }
+        return "+\(extraCount)"
+    }
+
+    private func relayout(animated: Bool, newlyInsertedId: String? = nil) {
+        guard !entries.isEmpty else {
+            toolbar.isHidden = true
+            panel.orderOut(nil)
+            return
+        }
+        guard let screen = activeScreen() else { return }
+        let visible = screen.visibleFrame
+
+        let showExpanded = expanded && entries.count > 1
+        let panelWidth = BannerCardView.cardWidth + shadowPadX * 2
+
+        var cardFrames: [String: NSRect] = [:]
+        var cardAlphas: [String: CGFloat] = [:]
+        var toolbarFrame = NSRect.zero
+        var showToolbar = false
+        var contentHeight: CGFloat = 0
+
+        if showExpanded {
+            showToolbar = true
+            let visibleEntries = Array(entries.prefix(maxExpandedVisible))
+            let maxContentHeight = max(220, visible.height - edgeInset * 2 - shadowPadY * 2)
+
+            // Fit as many cards as cleanly fit on screen (always at least 2 when expanded).
+            var fitted: [BannerEntry] = []
+            var usedH: CGFloat = StackToolbarView.barHeight + stackSpacing
+            for item in visibleEntries {
+                let nextH = usedH + item.height + (fitted.isEmpty ? 0 : stackSpacing)
+                if !fitted.isEmpty && fitted.count >= 2 && nextH > maxContentHeight {
+                    break
+                }
+                fitted.append(item)
+                usedH = nextH
+            }
+
+            contentHeight = usedH
+            let panelHeight = contentHeight + shadowPadY * 2
+
+            if position.isTop {
+                // Toolbar at top, cards flow top-to-bottom (newest at top).
+                var cursorTop = panelHeight - shadowPadY
+                toolbarFrame = NSRect(
+                    x: shadowPadX,
+                    y: cursorTop - StackToolbarView.barHeight,
+                    width: BannerCardView.cardWidth,
+                    height: StackToolbarView.barHeight
+                )
+                cursorTop -= (StackToolbarView.barHeight + stackSpacing)
+
+                for item in fitted {
+                    let y = cursorTop - item.height
+                    cardFrames[item.id] = NSRect(x: shadowPadX, y: y, width: BannerCardView.cardWidth, height: item.height)
+                    cardAlphas[item.id] = 1.0
+                    cursorTop = y - stackSpacing
+                }
+            } else {
+                // Bottom corner: toolbar at top of expanded stack, newest closest to bottom edge.
+                var cursorY = shadowPadY
+                for item in fitted {
+                    cardFrames[item.id] = NSRect(x: shadowPadX, y: cursorY, width: BannerCardView.cardWidth, height: item.height)
+                    cardAlphas[item.id] = 1.0
+                    cursorY += item.height + stackSpacing
+                }
+                toolbarFrame = NSRect(
+                    x: shadowPadX,
+                    y: cursorY,
+                    width: BannerCardView.cardWidth,
+                    height: StackToolbarView.barHeight
+                )
+            }
+
+            for item in entries {
+                item.cardView.setCollapsedBadge(nil)
+                if cardFrames[item.id] == nil {
+                    cardAlphas[item.id] = 0
+                }
+            }
+
+            toolbar.configure(count: entries.count, clearAllLabel: clearAllLabel, width: BannerCardView.cardWidth)
+        } else {
+            // Single card or collapsed deck.
+            let front = entries[0]
+            let peekCount = min(maxCollapsedPeeks, max(0, entries.count - 1))
+            contentHeight = front.height + CGFloat(peekCount) * peekStepY
+            let panelHeight = contentHeight + shadowPadY * 2
+
+            let frontY: CGFloat = position.isTop
+                ? (panelHeight - shadowPadY - front.height)
+                : shadowPadY
+
+            for (idx, item) in entries.enumerated() {
+                if idx == 0 {
+                    item.cardView.setCollapsedBadge(entries.count > 1 ? formatMoreBadge(extraCount: entries.count - 1) : nil)
+                    cardFrames[item.id] = NSRect(
+                        x: shadowPadX,
+                        y: frontY,
+                        width: BannerCardView.cardWidth,
+                        height: front.height
+                    )
+                    cardAlphas[item.id] = 1.0
+                } else if idx <= peekCount {
+                    item.cardView.setCollapsedBadge(nil)
+                    let shrink = CGFloat(idx) * peekInsetX
+                    let width = BannerCardView.cardWidth - shrink * 2
+                    let stepOffset = CGFloat(idx) * peekStepY
+                    let y = position.isTop ? (frontY - stepOffset) : (frontY + stepOffset)
+                    // Match front card height so only a crisp edge peeks out cleanly.
+                    cardFrames[item.id] = NSRect(
+                        x: shadowPadX + shrink,
+                        y: y,
+                        width: width,
+                        height: front.height
+                    )
+                    cardAlphas[item.id] = idx == 1 ? 0.88 : 0.72
+                } else {
+                    item.cardView.setCollapsedBadge(nil)
+                    let shrink = CGFloat(peekCount) * peekInsetX
+                    let width = BannerCardView.cardWidth - shrink * 2
+                    let stepOffset = CGFloat(peekCount) * peekStepY
+                    let y = position.isTop ? (frontY - stepOffset) : (frontY + stepOffset)
+                    cardFrames[item.id] = NSRect(x: shadowPadX + shrink, y: y, width: width, height: front.height)
+                    cardAlphas[item.id] = 0
+                }
+            }
+        }
+
+        let panelHeight = contentHeight + shadowPadY * 2
+        let panelX: CGFloat = position.isLeft
+            ? (visible.minX + edgeInset - shadowPadX)
+            : (visible.maxX - edgeInset - BannerCardView.cardWidth - shadowPadX)
+        let panelY: CGFloat = position.isTop
+            ? (visible.maxY - edgeInset - contentHeight - shadowPadY)
+            : (visible.minY + edgeInset - shadowPadY)
+        let targetPanelFrame = NSRect(x: panelX, y: panelY, width: panelWidth, height: panelHeight)
+
+        // Ensure z-order: oldest cards at back, newest card (index 0) on top, toolbar at top.
+        for item in entries.reversed() {
+            container.addSubview(item.cardView, positioned: .above, relativeTo: nil)
+        }
+        container.addSubview(toolbar, positioned: .above, relativeTo: nil)
+
+        // Pre-position a brand-new card slightly off-side for a crisp slide-in.
+        if let newId = newlyInsertedId, let newEntry = entries.first(where: { $0.id == newId }), let finalFrame = cardFrames[newId] {
+            let slideX: CGFloat = position.isLeft ? -18 : 18
+            newEntry.cardView.frame = NSRect(
+                x: finalFrame.origin.x + slideX,
+                y: finalFrame.origin.y,
+                width: finalFrame.width,
+                height: finalFrame.height
+            )
+            newEntry.cardView.alphaValue = 0
+        }
+
+        let wasHidden = !panel.isVisible
+        if wasHidden {
+            panel.setFrame(targetPanelFrame, display: true)
+            container.frame = NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight)
+            panel.orderFrontRegardless()
+        }
+
+        if showToolbar {
+            toolbar.isHidden = false
+            toolbar.frame = toolbarFrame
+        } else {
+            toolbar.isHidden = true
+        }
+
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                if !wasHidden {
+                    panel.animator().setFrame(targetPanelFrame, display: true)
+                }
+                for item in entries {
+                    let targetAlpha = cardAlphas[item.id] ?? 0
+                    if let targetFrame = cardFrames[item.id] {
+                        item.cardView.isHidden = false
+                        item.cardView.animator().frame = targetFrame
+                    }
+                    item.cardView.animator().alphaValue = targetAlpha
+                }
+            } completionHandler: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    for item in self.entries {
+                        if (cardAlphas[item.id] ?? 0) <= 0.01 {
+                            item.cardView.isHidden = true
+                        }
+                    }
+                    self.container.updateTrackingAreas()
+                }
+            }
+        } else {
+            panel.setFrame(targetPanelFrame, display: true)
+            for item in entries {
+                let targetAlpha = cardAlphas[item.id] ?? 0
+                if let targetFrame = cardFrames[item.id] {
+                    item.cardView.frame = targetFrame
+                }
+                item.cardView.alphaValue = targetAlpha
+                item.cardView.isHidden = targetAlpha <= 0.01
+            }
+            container.updateTrackingAreas()
+        }
+    }
+}
+
+// MARK: - Top-Level Banner Manager
+
 final class BannerManager {
-    private var entries: [BannerEntry] = []
+    private var stacks: [BannerPosition: CornerStack] = [:]
     private var iconCache: [String: NSImage] = [:]
-    private let maxVisiblePerCorner = 5
-    private let edgeInset: CGFloat = 14
-    private let stackSpacing: CGFloat = 10
+
+    private func stack(for position: BannerPosition) -> CornerStack {
+        if let existing = stacks[position] {
+            return existing
+        }
+        let created = CornerStack(position: position)
+        stacks[position] = created
+        return created
+    }
 
     private func loadIcon(path: String?) -> NSImage? {
         guard let path = path, !path.isEmpty else { return nil }
@@ -403,14 +1071,6 @@ final class BannerManager {
             return image
         }
         return nil
-    }
-
-    private func activeScreen() -> NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        if let hit = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
-            return hit
-        }
-        return NSScreen.main ?? NSScreen.screens.first
     }
 
     private func playSound(accent: String?) {
@@ -429,11 +1089,13 @@ final class BannerManager {
             emitEvent(["type": "pong"])
         case "dismiss":
             if let id = cmd.id {
-                dismiss(id: id, reason: "remote")
+                for corner in stacks.values where corner.contains(id: id) {
+                    corner.dismiss(id: id, reason: "remote")
+                }
             }
         case "dismissAll":
-            for entry in entries {
-                dismiss(id: entry.id, reason: "remote")
+            for corner in stacks.values {
+                corner.dismissAll(reason: "remote")
             }
         case "show":
             show(cmd)
@@ -446,219 +1108,35 @@ final class BannerManager {
         let id = cmd.id ?? UUID().uuidString
         let groupId = cmd.groupId
         let position = BannerPosition(rawValue: cmd.position ?? "top-left") ?? .topLeft
-        let duration = max(0, cmd.durationSeconds ?? 8)
+        let duration = max(0, cmd.durationSeconds ?? 0)
         let title = (cmd.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = title.isEmpty ? "Orca" : title
         let icon = loadIcon(path: cmd.iconPath)
 
-        // Replace existing notification in the same group (if provided) without stacking duplicates.
-        if let groupId = groupId, !groupId.isEmpty,
-           let existingIndex = entries.firstIndex(where: { $0.groupId == groupId })
-        {
-            let existing = entries[existingIndex]
-            if existing.position == position {
-                let previousId = existing.id
-                existing.id = id
-                if previousId != id {
-                    emitEvent(["type": "dismiss", "id": previousId, "reason": "replaced"])
-                }
-                let newHeight = existing.cardView.configure(
-                    title: displayTitle,
-                    subtitle: cmd.subtitle,
-                    body: cmd.body,
-                    accent: cmd.accent,
-                    icon: icon
-                )
-                existing.height = newHeight
-                existing.remainingDuration = duration
-                scheduleTimer(for: existing)
-                rebindCallbacks(for: existing)
-                if cmd.sound != false {
-                    playSound(accent: cmd.accent)
-                }
-                layoutCorner(position, animated: true)
-                return
-            } else {
-                dismiss(id: existing.id, reason: "replaced", animated: false)
+        // If same groupId lives in another corner, remove it there first.
+        if let groupId = groupId, !groupId.isEmpty {
+            for (pos, corner) in stacks where pos != position && corner.containsGroup(groupId) {
+                corner.dismissByGroup(groupId, reason: "replaced")
             }
         }
 
-        // Enforce per-corner cap.
-        let sameCorner = entries.filter { $0.position == position }
-        if sameCorner.count >= maxVisiblePerCorner, let oldest = sameCorner.first {
-            dismiss(id: oldest.id, reason: "overflow", animated: true)
-        }
-
-        let cardView = BannerCardView(frame: NSRect(x: 0, y: 0, width: BannerCardView.cardWidth, height: 80))
-        let height = cardView.configure(
+        let targetStack = stack(for: position)
+        targetStack.upsert(
+            id: id,
+            groupId: groupId,
             title: displayTitle,
             subtitle: cmd.subtitle,
             body: cmd.body,
             accent: cmd.accent,
-            icon: icon
+            icon: icon,
+            duration: duration,
+            clearAllLabel: cmd.clearAllLabel,
+            moreLabelTemplate: cmd.moreLabelTemplate
         )
-
-        let panel = BannerPanel(contentRect: NSRect(x: 0, y: 0, width: BannerCardView.cardWidth, height: height))
-        panel.contentView = cardView
-
-        let entry = BannerEntry(
-            id: id,
-            groupId: groupId,
-            position: position,
-            panel: panel,
-            cardView: cardView,
-            height: height,
-            duration: duration
-        )
-        rebindCallbacks(for: entry)
-        entries.append(entry)
-
-        let targetFrame = computeTargetFrame(for: entry)
-        let slideOffset: CGFloat = position.isLeft ? -18 : 18
-        let startFrame = NSRect(
-            x: targetFrame.origin.x + slideOffset,
-            y: targetFrame.origin.y,
-            width: targetFrame.width,
-            height: targetFrame.height
-        )
-
-        panel.setFrame(startFrame, display: true)
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
 
         if cmd.sound != false {
             playSound(accent: cmd.accent)
         }
-
-        layoutCorner(position, animated: true)
-        scheduleTimer(for: entry)
-    }
-
-    private func rebindCallbacks(for entry: BannerEntry) {
-        entry.cardView.onClick = { [weak self, weak entry] in
-            guard let entry = entry else { return }
-            emitEvent(["type": "click", "id": entry.id])
-            self?.dismiss(id: entry.id, reason: "click")
-        }
-        entry.cardView.onClose = { [weak self, weak entry] in
-            guard let entry = entry else { return }
-            self?.dismiss(id: entry.id, reason: "close")
-        }
-        entry.cardView.onRightClick = { [weak self, weak entry] in
-            guard let entry = entry else { return }
-            self?.dismiss(id: entry.id, reason: "right-click")
-        }
-        entry.cardView.onHoverChanged = { [weak self, weak entry] hovered in
-            guard let entry = entry else { return }
-            self?.handleHover(entry: entry, hovered: hovered)
-        }
-    }
-
-    private func handleHover(entry: BannerEntry, hovered: Bool) {
-        entry.hovered = hovered
-        guard entry.remainingDuration > 0 else { return }
-        if hovered {
-            if let started = entry.timerStart {
-                let elapsed = Date().timeIntervalSince(started)
-                entry.remainingDuration = max(1.5, entry.remainingDuration - elapsed)
-            }
-            entry.dismissTimer?.invalidate()
-            entry.dismissTimer = nil
-            entry.timerStart = nil
-        } else {
-            scheduleTimer(for: entry)
-        }
-    }
-
-    private func scheduleTimer(for entry: BannerEntry) {
-        entry.dismissTimer?.invalidate()
-        entry.dismissTimer = nil
-        entry.timerStart = nil
-
-        guard entry.remainingDuration > 0, !entry.hovered else { return }
-        entry.timerStart = Date()
-        let entryId = entry.id
-        entry.dismissTimer = Timer.scheduledTimer(withTimeInterval: entry.remainingDuration, repeats: false) { [weak self] _ in
-            self?.dismiss(id: entryId, reason: "timeout")
-        }
-    }
-
-    private func computeTargetFrame(for target: BannerEntry) -> NSRect {
-        guard let screen = activeScreen() else {
-            return NSRect(x: edgeInset, y: edgeInset, width: BannerCardView.cardWidth, height: target.height)
-        }
-        let visible = screen.visibleFrame
-        let cornerEntries = entries.filter { $0.position == target.position }
-        let x: CGFloat = target.position.isLeft
-            ? visible.minX + edgeInset
-            : visible.maxX - edgeInset - BannerCardView.cardWidth
-
-        var offset: CGFloat = 0
-        for item in cornerEntries {
-            if item.id == target.id {
-                break
-            }
-            offset += item.height + stackSpacing
-        }
-
-        let y: CGFloat = target.position.isTop
-            ? visible.maxY - edgeInset - target.height - offset
-            : visible.minY + edgeInset + offset
-
-        return NSRect(x: x, y: y, width: BannerCardView.cardWidth, height: target.height)
-    }
-
-    private func layoutCorner(_ position: BannerPosition, animated: Bool) {
-        let cornerEntries = entries.filter { $0.position == position }
-        if animated {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.20
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                for item in cornerEntries {
-                    let frame = computeTargetFrame(for: item)
-                    item.panel.animator().setFrame(frame, display: true)
-                    item.panel.animator().alphaValue = 1
-                }
-            }
-        } else {
-            for item in cornerEntries {
-                let frame = computeTargetFrame(for: item)
-                item.panel.setFrame(frame, display: true)
-                item.panel.alphaValue = 1
-            }
-        }
-    }
-
-    private func dismiss(id: String, reason: String, animated: Bool = true) {
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        let entry = entries.remove(at: index)
-        entry.dismissTimer?.invalidate()
-        entry.dismissTimer = nil
-
-        if reason != "click" {
-            emitEvent(["type": "dismiss", "id": entry.id, "reason": reason])
-        }
-
-        let finishClose = {
-            entry.panel.orderOut(nil)
-            entry.panel.close()
-        }
-
-        if animated {
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.16
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                entry.panel.animator().alphaValue = 0
-            }, completionHandler: {
-                DispatchQueue.main.async {
-                    finishClose()
-                }
-            })
-        } else {
-            finishClose()
-        }
-
-        layoutCorner(entry.position, animated: animated)
     }
 }
 
@@ -679,7 +1157,6 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
             while true {
                 let chunk = stdinHandle.availableData
                 if chunk.isEmpty {
-                    // EOF: parent process exited or closed pipe.
                     DispatchQueue.main.async {
                         NSApp.terminate(nil)
                     }

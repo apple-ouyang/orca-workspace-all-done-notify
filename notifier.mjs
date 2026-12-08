@@ -181,8 +181,10 @@ export function createDesktopNotifier(options = {}) {
     focusTarget,
     deliveryMode = 'overlay',
     overlayPosition = 'top-left',
-    overlayDurationSeconds = 8,
-    accent = 'normal'
+    overlayDurationSeconds = 0,
+    accent = 'normal',
+    clearAllLabel,
+    moreLabelTemplate
   }) {
     const canUseOverlay =
       platform === 'darwin' &&
@@ -200,6 +202,8 @@ export function createDesktopNotifier(options = {}) {
           durationSeconds: overlayDurationSeconds,
           accent,
           sound: true,
+          clearAllLabel,
+          moreLabelTemplate,
           focusTarget
         })
       } catch (error) {

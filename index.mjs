@@ -491,6 +491,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
       return { delivered: false, reason: suppressStatus }
     }
     try {
+      const zh = isZh()
       const result = await notifier.send({
         title,
         subtitle,
@@ -500,7 +501,9 @@ export function createAllDoneNotifyController(orca, options = {}) {
         deliveryMode: config.deliveryMode,
         overlayPosition: config.overlayPosition,
         overlayDurationSeconds: config.overlayDurationSeconds,
-        accent: kind === 'attention' ? 'attention' : 'normal'
+        accent: kind === 'attention' ? 'attention' : 'normal',
+        clearAllLabel: zh ? '清空全部' : 'Clear all',
+        moreLabelTemplate: zh ? '+{n} 条' : '+{n}'
       })
       tracker.recordHistory({
         kind,

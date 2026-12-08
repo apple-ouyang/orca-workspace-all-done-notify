@@ -324,9 +324,11 @@ export function createMacOverlayManager(options = {}) {
     body,
     groupId,
     position = 'top-left',
-    durationSeconds = 8,
+    durationSeconds = 0,
     accent = 'normal',
     sound = true,
+    clearAllLabel,
+    moreLabelTemplate,
     focusTarget = null
   }) {
     if (!isSupported()) {
@@ -345,10 +347,12 @@ export function createMacOverlayManager(options = {}) {
       durationSeconds:
         typeof durationSeconds === 'number' && Number.isFinite(durationSeconds)
           ? Math.max(0, Math.min(60, durationSeconds))
-          : 8,
+          : 0,
       accent: accent === 'attention' ? 'attention' : 'normal',
       sound: sound !== false,
-      iconPath: iconPath ?? undefined
+      iconPath: iconPath ?? undefined,
+      clearAllLabel: clearAllLabel ? String(clearAllLabel) : undefined,
+      moreLabelTemplate: moreLabelTemplate ? String(moreLabelTemplate) : undefined
     }
     const line = `${JSON.stringify(payload)}\n`
     await new Promise((resolve, reject) => {

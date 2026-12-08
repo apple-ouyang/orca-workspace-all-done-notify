@@ -1,7 +1,7 @@
 export const ACTIVE_AGENT_STATES = new Set(['working', 'blocked', 'waiting'])
 export const ATTENTION_AGENT_STATES = new Set(['blocked', 'waiting'])
 export const DEFAULT_SETTLE_DELAY_SECONDS = 3
-export const DEFAULT_OVERLAY_DURATION_SECONDS = 8
+export const DEFAULT_OVERLAY_DURATION_SECONDS = 0
 export const OVERLAY_POSITIONS = ['top-left', 'top-right', 'bottom-right', 'bottom-left']
 export const MAX_HISTORY_ENTRIES = 30
 
