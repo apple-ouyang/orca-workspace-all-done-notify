@@ -46,7 +46,7 @@ func emitEvent(_ payload: [String: Any]) {
     }
 }
 
-// MARK: - Non-Activating Stack Panel
+// MARK: - Non-Activating Controls & Panel
 
 final class StackPanel: NSPanel {
     override var canBecomeKey: Bool { false }
@@ -72,7 +72,9 @@ final class StackPanel: NSPanel {
     }
 }
 
-// MARK: - Close Button
+final class NonActivatingButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
 
 final class CloseCircleButton: NSView {
     var onClose: (() -> Void)?
@@ -137,13 +139,13 @@ final class CloseCircleButton: NSView {
     }
 }
 
-// MARK: - Clear-All Pill Bar (Shown when Expanded with 2+ Banners)
+// MARK: - Clear-All Pill Bar (Shown Below Expanded Stack for Top Corners, Above for Bottom Corners)
 
 final class StackToolbarView: NSVisualEffectView {
     var onClearAll: (() -> Void)?
 
     private let countLabel = NSTextField(labelWithString: "")
-    private let clearButton = NSButton(title: "Clear all", target: nil, action: nil)
+    private let clearButton = NonActivatingButton(title: "Clear all", target: nil, action: nil)
 
     static let barHeight: CGFloat = 28
 
@@ -199,7 +201,7 @@ final class StackToolbarView: NSVisualEffectView {
     }
 }
 
-// MARK: - Card View (Shadow wrapper + Frosted Glass Inner Card)
+// MARK: - Card View (Shadow Wrapper + Frosted Glass Inner Card)
 
 final class BannerCardView: NSView {
     var onClick: (() -> Void)?
@@ -303,6 +305,19 @@ final class BannerCardView: NSView {
     required init?(coder: NSCoder) { nil }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // Route all clicks inside the card (except the close button) directly to BannerCardView so
+    // non-activating first-mouse clicks on labels/glass are never swallowed by child views.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden && alphaValue > 0.01 else { return nil }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        let closePoint = glassView.convert(local, from: self)
+        if closeButton.frame.contains(closePoint) {
+            return closeButton
+        }
+        return self
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -475,11 +490,15 @@ final class BannerCardView: NSView {
     }
 }
 
-// MARK: - Hover-Aware Root Container
+// MARK: - Top-Down Flipped Hover-Aware Root Container
 
 final class StackContainerView: NSView {
     var onHoverChanged: ((Bool) -> Void)?
     private var tracking: NSTrackingArea?
+
+    // Flipped coordinates (y=0 at top-left) keep top-corner cards completely stationary when
+    // the transparent panel expands downward, eliminating resize flicker.
+    override var isFlipped: Bool { true }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -543,6 +562,7 @@ final class CornerStack {
     private var isHovered = false
     private var collapseTimer: Timer?
     private var hoverWatchdog: Timer?
+    private var layoutGeneration = 0
     private var clearAllLabel = "Clear all"
     private var moreLabelTemplate = "+{n}"
 
@@ -565,6 +585,7 @@ final class CornerStack {
         self.panel.contentView = self.container
 
         self.toolbar.isHidden = true
+        self.toolbar.alphaValue = 0
         self.toolbar.onClearAll = { [weak self] in
             self?.dismissAll(reason: "clear-all")
         }
@@ -583,6 +604,31 @@ final class CornerStack {
             return hit
         }
         return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    // Reorder subviews ONLY when actual z-order differs (never re-insert existing views during hover!).
+    private func syncZOrderIfNeeded() {
+        var desired: [NSView] = entries.reversed().map { $0.cardView }
+        desired.append(toolbar)
+        let current = container.subviews.filter { view in desired.contains(where: { $0 === view }) }
+        if current.count == desired.count && zip(current, desired).allSatisfy({ $0 === $1 }) {
+            return
+        }
+        var rank: [ObjectIdentifier: Int] = [:]
+        for (idx, view) in desired.enumerated() {
+            rank[ObjectIdentifier(view)] = idx
+        }
+        withUnsafeMutablePointer(to: &rank) { ptr in
+            container.sortSubviews({ a, b, ctx in
+                guard let ctx = ctx else { return .orderedSame }
+                let map = ctx.assumingMemoryBound(to: [ObjectIdentifier: Int].self).pointee
+                let ra = map[ObjectIdentifier(a)] ?? -1
+                let rb = map[ObjectIdentifier(b)] ?? -1
+                if ra < rb { return .orderedAscending }
+                if ra > rb { return .orderedDescending }
+                return .orderedSame
+            }, context: ptr)
+        }
     }
 
     func upsert(
@@ -622,6 +668,7 @@ final class CornerStack {
             )
             existing.remainingDuration = duration
             entries.insert(existing, at: 0)
+            syncZOrderIfNeeded()
             rebindCallbacks(for: existing)
             scheduleTimer(for: existing)
             relayout(animated: true)
@@ -656,6 +703,7 @@ final class CornerStack {
         rebindCallbacks(for: entry)
         container.addSubview(cardView)
         entries.insert(entry, at: 0)
+        syncZOrderIfNeeded()
 
         scheduleTimer(for: entry)
         relayout(animated: true, newlyInsertedId: id)
@@ -724,6 +772,7 @@ final class CornerStack {
             entry.cardView.removeFromSuperview()
         }
         toolbar.isHidden = true
+        toolbar.alphaValue = 0
         panel.orderOut(nil)
     }
 
@@ -801,7 +850,6 @@ final class CornerStack {
             let mouse = NSEvent.mouseLocation
             let graceRect = self.panel.frame.insetBy(dx: -18, dy: -18)
             if NSMouseInRect(mouse, graceRect, false) {
-                // Mouse moved back in during grace period; keep expanded.
                 self.isHovered = true
                 return
             }
@@ -852,9 +900,39 @@ final class CornerStack {
         return "+\(extraCount)"
     }
 
+    // Resize the transparent panel without shifting any existing subviews on screen.
+    private func resizePanelKeepingScreenPositions(to targetFrame: NSRect) {
+        let oldFrame = panel.frame
+        let oldTopY = oldFrame.maxY
+        let newTopY = targetFrame.maxY
+        let deltaTop = newTopY - oldTopY // In flipped coordinates (y=0 at panel top), moving panel top upward shifts subview y downward by +deltaTop.
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        panel.setFrame(targetFrame, display: false)
+        container.frame = NSRect(x: 0, y: 0, width: targetFrame.width, height: targetFrame.height)
+        if abs(deltaTop) > 0.5 {
+            for entry in entries {
+                var f = entry.cardView.frame
+                f.origin.y += deltaTop
+                entry.cardView.frame = f
+            }
+            if !toolbar.isHidden {
+                var tf = toolbar.frame
+                tf.origin.y += deltaTop
+                toolbar.frame = tf
+            }
+        }
+        CATransaction.commit()
+    }
+
     private func relayout(animated: Bool, newlyInsertedId: String? = nil) {
+        layoutGeneration += 1
+        let generation = layoutGeneration
+
         guard !entries.isEmpty else {
             toolbar.isHidden = true
+            toolbar.alphaValue = 0
             panel.orderOut(nil)
             return
         }
@@ -879,7 +957,6 @@ final class CornerStack {
             let visibleEntries = Array(entries.prefix(maxExpandedVisible))
             let maxContentHeight = max(220, visible.height - edgeInset * 2 - shadowPadY * 2)
 
-            // Fit as many cards as cleanly fit on screen (always at least 2 when expanded).
             var fitted: [BannerEntry] = []
             var usedH: CGFloat = StackToolbarView.barHeight + stackSpacing
             for item in visibleEntries {
@@ -895,24 +972,8 @@ final class CornerStack {
             let panelHeight = contentHeight + shadowPadY * 2
 
             if position.isTop {
-                // Toolbar at top, cards flow top-to-bottom (newest at top).
-                var cursorTop = panelHeight - shadowPadY
-                toolbarFrame = NSRect(
-                    x: shadowPadX,
-                    y: cursorTop - StackToolbarView.barHeight,
-                    width: BannerCardView.cardWidth,
-                    height: StackToolbarView.barHeight
-                )
-                cursorTop -= (StackToolbarView.barHeight + stackSpacing)
-
-                for item in fitted {
-                    let y = cursorTop - item.height
-                    cardFrames[item.id] = NSRect(x: shadowPadX, y: y, width: BannerCardView.cardWidth, height: item.height)
-                    cardAlphas[item.id] = 1.0
-                    cursorTop = y - stackSpacing
-                }
-            } else {
-                // Bottom corner: toolbar at top of expanded stack, newest closest to bottom edge.
+                // Keep top-most card anchored at y = shadowPadY so hovering never shifts it;
+                // expand cards downward and place the Clear-All bar cleanly at the bottom.
                 var cursorY = shadowPadY
                 for item in fitted {
                     cardFrames[item.id] = NSRect(x: shadowPadX, y: cursorY, width: BannerCardView.cardWidth, height: item.height)
@@ -925,18 +986,28 @@ final class CornerStack {
                     width: BannerCardView.cardWidth,
                     height: StackToolbarView.barHeight
                 )
-            }
-
-            for item in entries {
-                item.cardView.setCollapsedBadge(nil)
-                if cardFrames[item.id] == nil {
-                    cardAlphas[item.id] = 0
+            } else {
+                // Bottom corner: keep newest card anchored at bottom, expand upward, toolbar at top.
+                toolbarFrame = NSRect(
+                    x: shadowPadX,
+                    y: shadowPadY,
+                    width: BannerCardView.cardWidth,
+                    height: StackToolbarView.barHeight
+                )
+                var cursorBottom = panelHeight - shadowPadY
+                for item in fitted {
+                    let y = cursorBottom - item.height
+                    cardFrames[item.id] = NSRect(x: shadowPadX, y: y, width: BannerCardView.cardWidth, height: item.height)
+                    cardAlphas[item.id] = 1.0
+                    cursorBottom = y - stackSpacing
                 }
             }
 
+            for item in entries where cardFrames[item.id] == nil {
+                cardAlphas[item.id] = 0
+            }
             toolbar.configure(count: entries.count, clearAllLabel: clearAllLabel, width: BannerCardView.cardWidth)
         } else {
-            // Single card or collapsed deck.
             let front = entries[0]
             front.cardView.setCollapsedBadge(entries.count > 1 ? formatMoreBadge(extraCount: entries.count - 1) : nil)
             front.height = front.cardView.measureHeight(forWidth: BannerCardView.cardWidth)
@@ -944,9 +1015,11 @@ final class CornerStack {
             contentHeight = front.height + CGFloat(peekCount) * peekStepY
             let panelHeight = contentHeight + shadowPadY * 2
 
+            // In flipped coordinates: for top corners, front card sits at top (y = shadowPadY) and peeks step downward (+y).
+            // For bottom corners, front card sits at bottom (panelHeight - shadowPadY - front.height) and peeks step upward (-y).
             let frontY: CGFloat = position.isTop
-                ? (panelHeight - shadowPadY - front.height)
-                : shadowPadY
+                ? shadowPadY
+                : (panelHeight - shadowPadY - front.height)
 
             for (idx, item) in entries.enumerated() {
                 if idx == 0 {
@@ -962,8 +1035,7 @@ final class CornerStack {
                     let shrink = CGFloat(idx) * peekInsetX
                     let width = BannerCardView.cardWidth - shrink * 2
                     let stepOffset = CGFloat(idx) * peekStepY
-                    let y = position.isTop ? (frontY - stepOffset) : (frontY + stepOffset)
-                    // Match front card height so only a crisp edge peeks out cleanly.
+                    let y = position.isTop ? (frontY + stepOffset) : (frontY - stepOffset)
                     cardFrames[item.id] = NSRect(
                         x: shadowPadX + shrink,
                         y: y,
@@ -976,7 +1048,7 @@ final class CornerStack {
                     let shrink = CGFloat(peekCount) * peekInsetX
                     let width = BannerCardView.cardWidth - shrink * 2
                     let stepOffset = CGFloat(peekCount) * peekStepY
-                    let y = position.isTop ? (frontY - stepOffset) : (frontY + stepOffset)
+                    let y = position.isTop ? (frontY + stepOffset) : (frontY - stepOffset)
                     cardFrames[item.id] = NSRect(x: shadowPadX + shrink, y: y, width: width, height: front.height)
                     cardAlphas[item.id] = 0
                 }
@@ -992,11 +1064,15 @@ final class CornerStack {
             : (visible.minY + edgeInset - shadowPadY)
         let targetPanelFrame = NSRect(x: panelX, y: panelY, width: panelWidth, height: panelHeight)
 
-        // Ensure z-order: oldest cards at back, newest card (index 0) on top, toolbar at top.
-        for item in entries.reversed() {
-            container.addSubview(item.cardView, positioned: .above, relativeTo: nil)
+        let wasHidden = !panel.isVisible
+        if wasHidden {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            panel.setFrame(targetPanelFrame, display: true)
+            container.frame = NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight)
+            CATransaction.commit()
+            panel.orderFrontRegardless()
         }
-        container.addSubview(toolbar, positioned: .above, relativeTo: nil)
 
         // Pre-position a brand-new card slightly off-side for a crisp slide-in.
         if let newId = newlyInsertedId, let newEntry = entries.first(where: { $0.id == newId }), let finalFrame = cardFrames[newId] {
@@ -1010,38 +1086,61 @@ final class CornerStack {
             newEntry.cardView.alphaValue = 0
         }
 
-        let wasHidden = !panel.isVisible
-        if wasHidden {
-            panel.setFrame(targetPanelFrame, display: true)
-            container.frame = NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight)
-            panel.orderFrontRegardless()
+        let growing = !wasHidden && targetPanelFrame.height > panel.frame.height + 0.5
+        let shrinking = !wasHidden && targetPanelFrame.height < panel.frame.height - 0.5
+
+        // When growing, expand the transparent panel FIRST while keeping existing cards stationary on screen,
+        // so cards animate smoothly inside a fixed-size window with zero resize flicker.
+        if growing || (!shrinking && !wasHidden && panel.frame != targetPanelFrame) {
+            resizePanelKeepingScreenPositions(to: targetPanelFrame)
         }
+
+        // When shrinking (e.g. collapsing), animate inside the current larger panel first, then shrink after completion.
+        let panelTopDuringAnim = panel.frame.maxY
+        let deltaYForCurrentPanel = shrinking ? (panelTopDuringAnim - targetPanelFrame.maxY) : 0
 
         if showToolbar {
             toolbar.isHidden = false
-            toolbar.frame = toolbarFrame
-        } else {
-            toolbar.isHidden = true
+            var tf = toolbarFrame
+            tf.origin.y += deltaYForCurrentPanel
+            if toolbar.alphaValue < 0.05 {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                toolbar.frame = tf
+                CATransaction.commit()
+            }
         }
 
         if animated {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.20
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                if !wasHidden {
-                    panel.animator().setFrame(targetPanelFrame, display: true)
+                if showToolbar {
+                    var tf = toolbarFrame
+                    tf.origin.y += deltaYForCurrentPanel
+                    toolbar.animator().frame = tf
+                    toolbar.animator().alphaValue = 1
+                } else {
+                    toolbar.animator().alphaValue = 0
                 }
                 for item in entries {
                     let targetAlpha = cardAlphas[item.id] ?? 0
-                    if let targetFrame = cardFrames[item.id] {
+                    if var targetFrame = cardFrames[item.id] {
+                        targetFrame.origin.y += deltaYForCurrentPanel
                         item.cardView.isHidden = false
                         item.cardView.animator().frame = targetFrame
                     }
                     item.cardView.animator().alphaValue = targetAlpha
                 }
-            } completionHandler: { [weak self] in
+            }, completionHandler: { [weak self] in
                 DispatchQueue.main.async {
-                    guard let self = self else { return }
+                    guard let self = self, self.layoutGeneration == generation else { return }
+                    if shrinking {
+                        self.resizePanelKeepingScreenPositions(to: targetPanelFrame)
+                    }
+                    if !showToolbar {
+                        self.toolbar.isHidden = true
+                    }
                     for item in self.entries {
                         if (cardAlphas[item.id] ?? 0) <= 0.01 {
                             item.cardView.isHidden = true
@@ -1049,9 +1148,16 @@ final class CornerStack {
                     }
                     self.container.updateTrackingAreas()
                 }
-            }
+            })
         } else {
-            panel.setFrame(targetPanelFrame, display: true)
+            if shrinking {
+                resizePanelKeepingScreenPositions(to: targetPanelFrame)
+            }
+            toolbar.isHidden = !showToolbar
+            toolbar.alphaValue = showToolbar ? 1 : 0
+            if showToolbar {
+                toolbar.frame = toolbarFrame
+            }
             for item in entries {
                 let targetAlpha = cardAlphas[item.id] ?? 0
                 if let targetFrame = cardFrames[item.id] {
@@ -1132,7 +1238,6 @@ final class BannerManager {
         let displayTitle = title.isEmpty ? "Orca" : title
         let icon = loadIcon(path: cmd.iconPath)
 
-        // If same groupId lives in another corner, remove it there first.
         if let groupId = groupId, !groupId.isEmpty {
             for (pos, corner) in stacks where pos != position && corner.containsGroup(groupId) {
                 corner.dismissByGroup(groupId, reason: "replaced")

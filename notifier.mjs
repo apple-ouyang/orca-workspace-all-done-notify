@@ -296,6 +296,40 @@ export function createDesktopNotifier(options = {}) {
     }
   }
 
+  async function focusViaCli(focusTarget) {
+    if (!focusTarget || typeof focusTarget !== 'object' || !orcaCliPath) {
+      return { focused: false }
+    }
+    if (typeof focusTarget.terminalId === 'string' && focusTarget.terminalId.trim()) {
+      try {
+        await execFile(
+          orcaCliPath,
+          ['terminal', 'switch', '--terminal', focusTarget.terminalId.trim()],
+          { timeout: 4_000 }
+        )
+        return { focused: true, via: 'cli:terminal-switch' }
+      } catch {
+        // Fall through to worktree activation.
+      }
+    }
+    const rawWorktree =
+      (typeof focusTarget.worktreeId === 'string' && focusTarget.worktreeId.trim()) ||
+      (typeof focusTarget.workspaceId === 'string' && focusTarget.workspaceId.trim()) ||
+      ''
+    if (rawWorktree && !rawWorktree.startsWith('folder:')) {
+      const selector = rawWorktree.startsWith('identity:') ? rawWorktree : `id:${rawWorktree}`
+      try {
+        await execFile(orcaCliPath, ['worktree', 'activate', '--worktree', selector], {
+          timeout: 4_000
+        })
+        return { focused: true, via: 'cli:worktree-activate' }
+      } catch {
+        // Ignore CLI fallback failures.
+      }
+    }
+    return { focused: false }
+  }
+
   function prewarmOverlay() {
     overlayManager?.prewarm?.()
   }
@@ -303,6 +337,7 @@ export function createDesktopNotifier(options = {}) {
   return {
     send,
     activateOrcaApp,
+    focusViaCli,
     prewarmOverlay,
     hasOverlay: () => Boolean(overlayManager?.isSupported?.()),
     hasTerminalNotifier: () => Boolean(terminalNotifierPath),

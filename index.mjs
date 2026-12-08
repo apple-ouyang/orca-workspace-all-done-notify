@@ -187,42 +187,63 @@ export function createAllDoneNotifyController(orca, options = {}) {
       try {
         const res = await orca.host.call('terminal.focus', { terminalId: resolvedTerminalId })
         if (res?.focused) {
+          orca.log?.(`[workspace-all-done-notify] focused via terminal.focus (${resolvedTerminalId})`)
           return { focused: true, via: 'terminal.focus' }
         }
-      } catch {
-        // Fall back to workspace.open when terminal handle is no longer focusable.
+      } catch (err) {
+        orca.log?.(
+          `[workspace-all-done-notify] terminal.focus failed (${resolvedTerminalId}): ${err?.message ?? String(err)}`
+        )
       }
     }
     if (target.workspaceId && orca.host?.has?.('workspace.open')) {
       try {
         const res = await orca.host.call('workspace.open', { workspaceId: target.workspaceId })
         if (res?.opened) {
+          orca.log?.(`[workspace-all-done-notify] focused via workspace.open (${target.workspaceId})`)
           return { focused: true, via: 'workspace.open' }
         }
-      } catch {
-        // Retry with canonical workspace.list id if target.workspaceId was a raw worktree id.
-        if (orca.host?.has?.('workspace.list')) {
-          try {
-            const listed = await orca.host.call('workspace.list')
-            const ws = listed?.workspaces?.find(
-              (item) =>
-                item?.id === target.workspaceId ||
-                (target.worktreeId &&
-                  (item?.id === target.worktreeId ||
-                    (item?.path && target.worktreeId.endsWith(`::${item.path}`))))
-            )
-            if (ws?.id && ws.id !== target.workspaceId) {
-              const retry = await orca.host.call('workspace.open', { workspaceId: ws.id })
-              if (retry?.opened) {
-                return { focused: true, via: 'workspace.open' }
-              }
+      } catch (err) {
+        orca.log?.(
+          `[workspace-all-done-notify] workspace.open failed (${target.workspaceId}): ${err?.message ?? String(err)}`
+        )
+      }
+      // Retry with canonical workspace.list id whenever initial workspace.open throws or returns opened=false.
+      if (orca.host?.has?.('workspace.list')) {
+        try {
+          const listed = await orca.host.call('workspace.list')
+          const ws = listed?.workspaces?.find(
+            (item) =>
+              item?.id === target.workspaceId ||
+              (target.worktreeId &&
+                (item?.id === target.worktreeId ||
+                  (item?.path && target.worktreeId.endsWith(`::${item.path}`))))
+          )
+          if (ws?.id && ws.id !== target.workspaceId) {
+            const retry = await orca.host.call('workspace.open', { workspaceId: ws.id })
+            if (retry?.opened) {
+              orca.log?.(`[workspace-all-done-notify] focused via workspace.open retry (${ws.id})`)
+              return { focused: true, via: 'workspace.open' }
             }
-          } catch {
-            // Ignore retry failures.
           }
+        } catch {
+          // Ignore retry failures.
         }
       }
     }
+    if (typeof notifier.focusViaCli === 'function') {
+      const cliResult = await notifier.focusViaCli({
+        ...target,
+        terminalId: resolvedTerminalId ?? target.terminalId ?? null
+      })
+      if (cliResult?.focused) {
+        orca.log?.(`[workspace-all-done-notify] focused via ${cliResult.via}`)
+        return cliResult
+      }
+    }
+    orca.log?.(
+      `[workspace-all-done-notify] focusTarget did not match any target (ws=${target.workspaceId ?? 'null'}, term=${resolvedTerminalId ?? 'null'}, surface=${target.surfaceKind ?? 'unknown'})`
+    )
     return { focused: false }
   }
 

@@ -1691,3 +1691,47 @@ test('cleanSummaryText preserves line breaks up to 500 chars and fetchRichAgentC
   assert.ok(rich.summary.includes('\n1. Widened banner to 440pt.'))
   assert.ok(rich.summary.length > 200)
 })
+
+test('focusTarget falls back to orca CLI when host API focus methods fail', async () => {
+  const cliCalls = []
+  const harness = createFakeOrca({
+    supportedMethods: ['settings.get', 'statusBar.update']
+  })
+  const controller = createAllDoneNotifyController(harness.orca, {
+    platform: 'darwin',
+    terminalNotifierPath: null,
+    swiftcPath: null,
+    execFile: async (cmd, args) => {
+      cliCalls.push({ cmd, args })
+      return { stdout: '', stderr: '' }
+    }
+  })
+
+  const termRes = await controller.focusTarget({
+    workspaceId: 'ws-alpha',
+    terminalId: 'term-fallback-7'
+  })
+  assert.equal(termRes.focused, true)
+  assert.equal(termRes.via, 'cli:terminal-switch')
+  assert.ok(
+    cliCalls.some(
+      (c) => c.args.join(' ') === 'terminal switch --terminal term-fallback-7'
+    )
+  )
+
+  const wtRes = await controller.focusTarget({
+    workspaceId: 'identity:wt2:local:abc',
+    worktreeId: 'identity:wt2:local:abc',
+    terminalId: null,
+    surfaceKind: 'chat'
+  })
+  assert.equal(wtRes.focused, true)
+  assert.equal(wtRes.via, 'cli:worktree-activate')
+  assert.ok(
+    cliCalls.some(
+      (c) => c.args.join(' ') === 'worktree activate --worktree identity:wt2:local:abc'
+    )
+  )
+
+  controller.dispose()
+})
