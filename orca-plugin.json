@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "workspace-all-done-notify",
   "name": "Workspace All-Done Notify",
-  "version": "1.4.2",
-  "description": "Batch agent completion notifications per tab (default), per workspace, or globally — filtering out AI-spawned/Bot windows while still alerting when any agent is blocked, with reply summary and click-to-focus routing.",
+  "version": "1.5.0",
+  "description": "Batch agent completion notifications per tab (default), per workspace, or globally — with a non-activating macOS floating banner (default top-left, 4 corners), manual-only filtering, reply summary, and click-to-focus routing.",
   "author": {
     "name": "apple-ouyang",
     "url": "https://github.com/apple-ouyang"
@@ -138,17 +138,47 @@
       {
         "key": "deliveryMode",
         "title": "Notification delivery",
-        "description": "Auto uses clickable macOS notifications (via terminal-notifier when installed) to jump back to the Orca tab/workspace on click, with Orca's built-in notification API as fallback.",
+        "description": "Floating banner shows a non-activating macOS overlay card in your chosen screen corner (default top-left) with automatic fallback to system notifications on other platforms or if Swift is unavailable.",
         "type": "string",
-        "default": "auto",
+        "default": "overlay",
         "enum": [
+          "overlay",
           "auto",
           "orca"
         ],
         "enumLabels": [
-          "Auto (clickable macOS + fallback)",
+          "Floating banner (custom corner, macOS)",
+          "Auto (system notification + fallback)",
           "Orca built-in only"
         ]
+      },
+      {
+        "key": "overlayPosition",
+        "title": "Floating banner corner",
+        "description": "Screen corner for the macOS floating banner when Notification delivery is set to Floating banner.",
+        "type": "string",
+        "default": "top-left",
+        "enum": [
+          "top-left",
+          "top-right",
+          "bottom-left",
+          "bottom-right"
+        ],
+        "enumLabels": [
+          "Top-left",
+          "Top-right",
+          "Bottom-left",
+          "Bottom-right"
+        ]
+      },
+      {
+        "key": "overlayDurationSeconds",
+        "title": "Floating banner duration (seconds)",
+        "description": "Seconds before the floating banner auto-dismisses (hovering pauses the timer). Set to 0 to keep banners on screen until clicked or closed.",
+        "type": "integer",
+        "default": 8,
+        "minimum": 0,
+        "maximum": 60
       },
       {
         "key": "paused",

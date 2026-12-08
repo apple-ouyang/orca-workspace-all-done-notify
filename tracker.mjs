@@ -1,6 +1,8 @@
 export const ACTIVE_AGENT_STATES = new Set(['working', 'blocked', 'waiting'])
 export const ATTENTION_AGENT_STATES = new Set(['blocked', 'waiting'])
 export const DEFAULT_SETTLE_DELAY_SECONDS = 3
+export const DEFAULT_OVERLAY_DURATION_SECONDS = 8
+export const OVERLAY_POSITIONS = ['top-left', 'top-right', 'bottom-right', 'bottom-left']
 export const MAX_HISTORY_ENTRIES = 30
 
 const SYNTHETIC_PANE_PREFIXES = new Set(['session', 'chat', 'terminal', 'agent'])
@@ -18,7 +20,17 @@ export function normalizeConfig(raw = {}) {
     typeof raw.settleDelaySeconds === 'number' && Number.isFinite(raw.settleDelaySeconds)
       ? Math.min(30, Math.max(0, Math.round(raw.settleDelaySeconds)))
       : DEFAULT_SETTLE_DELAY_SECONDS
-  const deliveryMode = raw.deliveryMode === 'orca' ? 'orca' : 'auto'
+  const deliveryMode =
+    raw.deliveryMode === 'orca' || raw.deliveryMode === 'auto' || raw.deliveryMode === 'overlay'
+      ? raw.deliveryMode
+      : 'overlay'
+  const overlayPosition = OVERLAY_POSITIONS.includes(raw.overlayPosition)
+    ? raw.overlayPosition
+    : 'top-left'
+  const overlayDurationSeconds =
+    typeof raw.overlayDurationSeconds === 'number' && Number.isFinite(raw.overlayDurationSeconds)
+      ? Math.min(60, Math.max(0, Math.round(raw.overlayDurationSeconds)))
+      : DEFAULT_OVERLAY_DURATION_SECONDS
   return {
     uiLanguage,
     scope,
@@ -27,6 +39,8 @@ export function normalizeConfig(raw = {}) {
     notifyOnAttention: raw.notifyOnAttention !== false,
     suppressWhenFocused: raw.suppressWhenFocused !== false,
     deliveryMode,
+    overlayPosition,
+    overlayDurationSeconds,
     paused: raw.paused === true
   }
 }

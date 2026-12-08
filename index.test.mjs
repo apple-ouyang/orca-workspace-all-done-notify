@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAllDoneNotifyController } from './index.mjs'
@@ -6,11 +8,13 @@ import {
   createDesktopNotifier,
   sanitizeTerminalNotifierText
 } from './notifier.mjs'
+import { createMacOverlayManager, normalizeOverlayPosition } from './overlay.mjs'
 import {
   applyRichSummaryToNotification,
   cleanSummaryText,
   fetchRichAgentContext
 } from './summary.mjs'
+import { normalizeConfig } from './tracker.mjs'
 
 function createFakeOrca(options = {}) {
   const settings = {
@@ -19,6 +23,7 @@ function createFakeOrca(options = {}) {
     settleDelaySeconds: 2,
     notifyOnAttention: true,
     suppressWhenFocused: true,
+    deliveryMode: 'orca',
     paused: false,
     ...(options.settings ?? {})
   }
@@ -1430,5 +1435,183 @@ test('focusTarget resolves missing terminalId via agents.list and notifier embed
     params: { workspaceId: 'ws-alpha' }
   })
 
+  controller.dispose()
+})
+
+test('normalizeConfig defaults to top-left floating banner and clamps overlay settings', () => {
+  const defaults = normalizeConfig()
+  assert.equal(defaults.deliveryMode, 'overlay')
+  assert.equal(defaults.overlayPosition, 'top-left')
+  assert.equal(defaults.overlayDurationSeconds, 8)
+
+  const custom = normalizeConfig({
+    deliveryMode: 'auto',
+    overlayPosition: 'bottom-right',
+    overlayDurationSeconds: 0
+  })
+  assert.equal(custom.deliveryMode, 'auto')
+  assert.equal(custom.overlayPosition, 'bottom-right')
+  assert.equal(custom.overlayDurationSeconds, 0)
+
+  const clamped = normalizeConfig({
+    deliveryMode: 'invalid',
+    overlayPosition: 'center',
+    overlayDurationSeconds: 999
+  })
+  assert.equal(clamped.deliveryMode, 'overlay')
+  assert.equal(clamped.overlayPosition, 'top-left')
+  assert.equal(clamped.overlayDurationSeconds, 60)
+  assert.equal(normalizeOverlayPosition('bogus'), 'top-left')
+})
+
+test('macOS overlay manager sends JSON commands and routes click events back to onFocus', async () => {
+  const written = []
+  const focused = []
+  const fakeChild = new EventEmitter()
+  fakeChild.killed = false
+  fakeChild.exitCode = null
+  fakeChild.stdout = new PassThrough()
+  fakeChild.stderr = new PassThrough()
+  fakeChild.stdin = new PassThrough()
+  fakeChild.stdin.on('data', (chunk) => {
+    written.push(chunk.toString('utf8'))
+  })
+  fakeChild.kill = () => {
+    fakeChild.killed = true
+    fakeChild.exitCode = 0
+  }
+  fakeChild.unref = () => {}
+
+  const manager = createMacOverlayManager({
+    platform: 'darwin',
+    swiftcPath: '/usr/bin/swiftc',
+    existsSync: () => true,
+    cacheDir: '/tmp/fake-overlay-cache',
+    spawn: () => {
+      queueMicrotask(() => {
+        fakeChild.stdout.write('{"type":"ready"}\n')
+      })
+      return fakeChild
+    },
+    onFocus: async (target) => {
+      focused.push(target)
+    }
+  })
+
+  try {
+    const res = await manager.send({
+      title: 'Fix login · my-app / main',
+      subtitle: 'Claude Code finished',
+      body: 'All tests passed.',
+      groupId: 'tab-top-left',
+      position: 'top-left',
+      durationSeconds: 10,
+      accent: 'normal',
+      focusTarget: { workspaceId: 'ws-alpha', terminalId: 'term-99' }
+    })
+    assert.equal(res.delivered, true)
+    assert.equal(res.transport, 'macos-overlay')
+    assert.equal(written.length, 1)
+
+    const sentPayload = JSON.parse(written[0].trim())
+    assert.equal(sentPayload.type, 'show')
+    assert.equal(sentPayload.position, 'top-left')
+    assert.equal(sentPayload.durationSeconds, 10)
+    assert.equal(sentPayload.title, 'Fix login · my-app / main')
+    assert.ok(typeof sentPayload.id === 'string' && sentPayload.id.length > 0)
+
+    fakeChild.stdout.write(`${JSON.stringify({ type: 'click', id: sentPayload.id })}\n`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(focused, [{ workspaceId: 'ws-alpha', terminalId: 'term-99' }])
+  } finally {
+    manager.dispose()
+  }
+})
+
+test('desktop notifier uses macOS overlay when deliveryMode=overlay and falls back cleanly on error', async () => {
+  const overlayCalls = []
+  const execCalls = []
+  let failOverlay = false
+
+  const notifier = createDesktopNotifier({
+    platform: 'darwin',
+    terminalNotifierPath: '/opt/homebrew/bin/terminal-notifier',
+    execFile: async (cmd, args) => {
+      execCalls.push({ cmd, args })
+      return { stdout: '', stderr: '' }
+    },
+    overlayManager: {
+      isSupported: () => true,
+      prewarm() {},
+      dispose() {},
+      async send(payload) {
+        if (failOverlay) {
+          throw new Error('swiftc failed')
+        }
+        overlayCalls.push(payload)
+        return { delivered: true, transport: 'macos-overlay' }
+      }
+    }
+  })
+
+  try {
+    const ok = await notifier.send({
+      title: 'Tab A · repo / main',
+      body: 'Done',
+      deliveryMode: 'overlay',
+      overlayPosition: 'top-left',
+      overlayDurationSeconds: 6,
+      accent: 'attention'
+    })
+    assert.equal(ok.transport, 'macos-overlay')
+    assert.equal(overlayCalls.length, 1)
+    assert.equal(overlayCalls[0].position, 'top-left')
+    assert.equal(overlayCalls[0].durationSeconds, 6)
+    assert.equal(overlayCalls[0].accent, 'attention')
+    assert.equal(execCalls.length, 0)
+
+    failOverlay = true
+    const fallback = await notifier.send({
+      title: 'Tab B · repo / main',
+      body: 'Fallback check',
+      deliveryMode: 'overlay',
+      overlayPosition: 'top-left'
+    })
+    assert.equal(fallback.transport, 'terminal-notifier')
+    assert.equal(execCalls.length, 1)
+  } finally {
+    notifier.dispose()
+  }
+})
+
+test('controller toggles delivery mode and cycles overlay corner through settings.set', async () => {
+  const harness = createFakeOrca({
+    settings: { deliveryMode: 'overlay', overlayPosition: 'top-left' }
+  })
+  const controller = createAllDoneNotifyController(harness.orca, {
+    notifier: {
+      async send() {
+        return { delivered: true, transport: 'macos-overlay' }
+      },
+      async activateOrcaApp() {},
+      prewarmOverlay() {},
+      dispose() {}
+    }
+  })
+  await controller.refresh()
+
+  let snap = await controller.cycleOverlayPosition()
+  assert.equal(snap.config.overlayPosition, 'top-right')
+  assert.equal(harness.settings.overlayPosition, 'top-right')
+
+  snap = await controller.cycleOverlayPosition()
+  assert.equal(snap.config.overlayPosition, 'bottom-right')
+
+  snap = await controller.toggleDeliveryMode()
+  assert.equal(snap.config.deliveryMode, 'auto')
+  assert.equal(harness.settings.deliveryMode, 'auto')
+
+  snap = await controller.toggleDeliveryMode()
+  assert.equal(snap.config.deliveryMode, 'overlay')
   controller.dispose()
 })

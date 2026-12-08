@@ -11,7 +11,8 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 - **Immediate input alerts** — Still notifies right away when any agent enters `blocked` or `waiting` for approval/input, so a workspace never stalls silently.
 - **Authoritative double-check** — Before firing, re-checks Orca's `agents.list` / `workspace.list` / `orca worktree ps` status so pre-existing agents and active child workers across worktrees are never missed.
 - **Orca-style assistant summary & tab-first titles** — Automatically extracts the agent's latest reply (`lastAssistantMessage` via `orca worktree ps` / `orca agent read`, with `terminal.read` fallback) and puts the Tab title on the left (`<Tab Title> · <repo / workspace>`) so macOS banners never clip what finished.
-- **Click-to-focus routing (macOS + panel)** — When [`terminal-notifier`](https://github.com/julienXX/terminal-notifier) is installed on macOS, clicking a notification brings Orca to the front and focuses the exact terminal tab/pane (`terminal.focus`, resolving missing `terminalId` dynamically) or workspace (`workspace.open`), with a stateless `orca` CLI fallback (`orca terminal switch` / `orca worktree activate`) so clicks keep working even after plugin restarts. Note: Orca's Plugin Host API does not yet expose switching between Native Chat tabs inside the same worktree (`stablyai/orca#42069`).
+- **Custom-corner macOS floating banner (default top-left)** — Renders a native non-activating AppKit HUD banner (`NSPanel`) in your chosen screen corner (`top-left`, `top-right`, `bottom-left`, or `bottom-right`) without stealing keyboard focus or appearing in Cmd+Tab, supporting multi-banner stacking, hover-to-pause auto-dismiss (or sticky `0s`), right-click/button dismiss, and instant click-to-focus routing. Automatically falls back to `terminal-notifier` / Orca built-in notifications on non-macOS systems or if `swiftc` is unavailable.
+- **Click-to-focus routing (macOS + panel)** — Clicking a floating banner or [`terminal-notifier`](https://github.com/julienXX/terminal-notifier) notification brings Orca to the front and focuses the exact terminal tab/pane (`terminal.focus`, resolving missing `terminalId` dynamically) or workspace (`workspace.open`), with a stateless `orca` CLI fallback (`orca terminal switch` / `orca worktree activate`) so clicks keep working even after plugin restarts. Note: Orca's Plugin Host API does not yet expose switching between Native Chat tabs inside the same worktree (`stablyai/orca#42069`).
 - **Status bar & bilingual sidebar panel** — Live count of running/attention agents, clickable workspace & notification history cards, and one-click Pause/Resume (`en` and `zh-CN`, following Orca's locale).
 
 ## Recommended Setup
@@ -32,7 +33,9 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 | `manualOnly` | `true` | Skip completion alerts for AI-dispatched workers, CLI/automation worktrees, and Bot workspaces (blocked/waiting alerts still fire). |
 | `notifyOnAttention` | `true` | Immediately notify when an agent is `blocked` or `waiting` for input. |
 | `suppressWhenFocused` | `true` | Skip completion alerts for the currently focused workspace. |
-| `deliveryMode` | `auto` | `auto` uses clickable macOS notifications via `terminal-notifier` when installed (with fallback to Orca built-in); `orca` always uses Orca built-in `notifications.show`. |
+| `deliveryMode` | `overlay` | `overlay` renders a non-activating macOS floating banner in a custom corner (with automatic fallback to `terminal-notifier` / Orca built-in); `auto` uses clickable macOS system notifications via `terminal-notifier` with fallback; `orca` always uses Orca built-in `notifications.show`. |
+| `overlayPosition` | `top-left` | Screen corner for the floating banner (`top-left`, `top-right`, `bottom-left`, `bottom-right`). |
+| `overlayDurationSeconds` | `8` | Auto-dismiss delay in seconds (`0`–`60`, hovering pauses the countdown; `0` keeps banners visible until clicked or closed). |
 | `paused` | `false` | Temporarily mute plugin notifications while keeping status tracking active. |
 
 ## Development & Tests

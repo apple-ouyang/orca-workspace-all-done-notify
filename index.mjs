@@ -2,6 +2,7 @@ import { createDesktopNotifier } from './notifier.mjs'
 import { applyRichSummaryToNotification, fetchRichAgentContext } from './summary.mjs'
 import {
   ACTIVE_AGENT_STATES,
+  OVERLAY_POSITIONS,
   createWorkspaceCompletionTracker,
   formatAttentionMessage,
   isChineseLanguage,
@@ -232,6 +233,10 @@ export function createAllDoneNotifyController(orca, options = {}) {
       onFocus: focusTarget,
       platform: options.platform,
       terminalNotifierPath: options.terminalNotifierPath,
+      swiftcPath: options.swiftcPath,
+      overlayManager: options.overlayManager,
+      overlayCacheDir: options.overlayCacheDir,
+      spawn: options.spawn,
       execFile: options.execFile
     })
 
@@ -250,6 +255,9 @@ export function createAllDoneNotifyController(orca, options = {}) {
       // Fall back to defaults when settings are unavailable.
     }
     config = normalizeConfig(raw)
+    if (config.deliveryMode === 'overlay') {
+      notifier.prewarmOverlay?.()
+    }
     return config
   }
 
@@ -489,7 +497,10 @@ export function createAllDoneNotifyController(orca, options = {}) {
         body,
         groupId: groupId ?? workspaceId ?? kind,
         focusTarget: focusInfo,
-        deliveryMode: config.deliveryMode
+        deliveryMode: config.deliveryMode,
+        overlayPosition: config.overlayPosition,
+        overlayDurationSeconds: config.overlayDurationSeconds,
+        accent: kind === 'attention' ? 'attention' : 'normal'
       })
       tracker.recordHistory({
         kind,
@@ -746,6 +757,33 @@ export function createAllDoneNotifyController(orca, options = {}) {
     return pushUiState()
   }
 
+  async function toggleDeliveryMode() {
+    const nextMode = config.deliveryMode === 'overlay' ? 'auto' : 'overlay'
+    config = { ...config, deliveryMode: nextMode }
+    if (nextMode === 'overlay') {
+      notifier.prewarmOverlay?.()
+    }
+    try {
+      await orca.host.call('settings.set', { key: 'deliveryMode', value: nextMode })
+    } catch {
+      // Keep local toggle even if settings persistence fails.
+    }
+    return pushUiState()
+  }
+
+  async function cycleOverlayPosition() {
+    const currentIndex = OVERLAY_POSITIONS.indexOf(config.overlayPosition)
+    const nextPosition =
+      OVERLAY_POSITIONS[(currentIndex >= 0 ? currentIndex + 1 : 0) % OVERLAY_POSITIONS.length]
+    config = { ...config, overlayPosition: nextPosition }
+    try {
+      await orca.host.call('settings.set', { key: 'overlayPosition', value: nextPosition })
+    } catch {
+      // Keep local toggle even if settings persistence fails.
+    }
+    return pushUiState()
+  }
+
   async function sendTestNotification() {
     const zh = isZh()
     const snapshot = tracker.getSnapshot(config, [...pendingTimers.keys()])
@@ -816,6 +854,8 @@ export function createAllDoneNotifyController(orca, options = {}) {
     refresh,
     toggleManualOnly,
     togglePause,
+    toggleDeliveryMode,
+    cycleOverlayPosition,
     sendTestNotification,
     focusTarget,
     clearHistory,
@@ -894,6 +934,12 @@ export default async function activate(orca) {
     )
     activeDisposables.push(
       orca.panels.handle('state.togglePause', () => activeController.togglePause())
+    )
+    activeDisposables.push(
+      orca.panels.handle('state.toggleDeliveryMode', () => activeController.toggleDeliveryMode())
+    )
+    activeDisposables.push(
+      orca.panels.handle('state.cycleOverlayPosition', () => activeController.cycleOverlayPosition())
     )
     activeDisposables.push(
       orca.panels.handle('state.testNotify', () => activeController.sendTestNotification())

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import http from 'node:http'
 import { promisify } from 'node:util'
+import { createMacOverlayManager, normalizeOverlayPosition } from './overlay.mjs'
 import { resolveOrcaCliPath } from './summary.mjs'
 
 const execFileAsync = promisify(execFileCallback)
@@ -76,6 +77,19 @@ export function createDesktopNotifier(options = {}) {
     options.orcaCliPath !== undefined
       ? options.orcaCliPath
       : resolveOrcaCliPath({ existsSync: options.existsSync })
+  const overlayManager =
+    options.overlayManager !== undefined
+      ? options.overlayManager
+      : createMacOverlayManager({
+          orca,
+          platform,
+          execFile,
+          spawn: options.spawn,
+          existsSync: options.existsSync,
+          swiftcPath: options.swiftcPath,
+          cacheDir: options.overlayCacheDir,
+          onFocus
+        })
 
   const targetsByToken = new Map()
   let server = null
@@ -159,7 +173,42 @@ export function createDesktopNotifier(options = {}) {
     }
   }
 
-  async function send({ title, subtitle, body, groupId, focusTarget, deliveryMode = 'auto' }) {
+  async function send({
+    title,
+    subtitle,
+    body,
+    groupId,
+    focusTarget,
+    deliveryMode = 'overlay',
+    overlayPosition = 'top-left',
+    overlayDurationSeconds = 8,
+    accent = 'normal'
+  }) {
+    const canUseOverlay =
+      platform === 'darwin' &&
+      deliveryMode === 'overlay' &&
+      Boolean(overlayManager?.isSupported?.())
+
+    if (canUseOverlay) {
+      try {
+        return await overlayManager.send({
+          title,
+          subtitle,
+          body,
+          groupId,
+          position: normalizeOverlayPosition(overlayPosition),
+          durationSeconds: overlayDurationSeconds,
+          accent,
+          sound: true,
+          focusTarget
+        })
+      } catch (error) {
+        orca?.log?.(
+          `[workspace-all-done-notify] macOS overlay failed, falling back to system notification: ${error?.message ?? String(error)}`
+        )
+      }
+    }
+
     const canUseTerminalNotifier =
       platform === 'darwin' &&
       Boolean(terminalNotifierPath) &&
@@ -231,6 +280,7 @@ export function createDesktopNotifier(options = {}) {
   function dispose() {
     disposed = true
     targetsByToken.clear()
+    overlayManager?.dispose?.()
     if (server) {
       try {
         server.close()
@@ -242,9 +292,15 @@ export function createDesktopNotifier(options = {}) {
     }
   }
 
+  function prewarmOverlay() {
+    overlayManager?.prewarm?.()
+  }
+
   return {
     send,
     activateOrcaApp,
+    prewarmOverlay,
+    hasOverlay: () => Boolean(overlayManager?.isSupported?.()),
     hasTerminalNotifier: () => Boolean(terminalNotifierPath),
     getCallbackPort: () => serverPort,
     dispose

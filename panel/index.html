@@ -229,6 +229,15 @@
           resume: 'Resume',
           manualOnlyOn: 'Manual only: ON',
           manualOnlyOff: 'Manual only: OFF',
+          deliveryOverlay: 'Banner: Floating',
+          deliverySystem: 'Banner: System',
+          cornerPrefix: 'Corner',
+          corners: {
+            'top-left': 'Top-left',
+            'top-right': 'Top-right',
+            'bottom-right': 'Bottom-right',
+            'bottom-left': 'Bottom-left'
+          },
           refresh: 'Refresh',
           test: 'Test',
           clear: 'Clear',
@@ -267,6 +276,15 @@
           resume: '恢复通知',
           manualOnlyOn: '仅手动窗口: 开',
           manualOnlyOff: '仅手动窗口: 关',
+          deliveryOverlay: '样式: 浮窗',
+          deliverySystem: '样式: 系统通知',
+          cornerPrefix: '位置',
+          corners: {
+            'top-left': '左上角',
+            'top-right': '右上角',
+            'bottom-right': '右下角',
+            'bottom-left': '左下角'
+          },
           refresh: '刷新',
           test: '测试通知',
           clear: '清空',
@@ -399,6 +417,12 @@
           <div class="actions">
             <button class="btn" id="btn-pause">${escapeHtml(config.paused ? t.resume : t.pause)}</button>
             <button class="btn" id="btn-manual-only">${escapeHtml(config.manualOnly !== false ? t.manualOnlyOn : t.manualOnlyOff)}</button>
+            <button class="btn" id="btn-delivery">${escapeHtml(config.deliveryMode === 'overlay' ? t.deliveryOverlay : t.deliverySystem)}</button>
+            ${
+              config.deliveryMode === 'overlay'
+                ? `<button class="btn" id="btn-corner">${escapeHtml(`${t.cornerPrefix}: ${t.corners[config.overlayPosition] || t.corners['top-left']}`)}</button>`
+                : ''
+            }
             <button class="btn" id="btn-refresh">${escapeHtml(t.refresh)}</button>
             <button class="btn" id="btn-test">${escapeHtml(t.test)}</button>
           </div>
@@ -431,6 +455,12 @@
         })
         document.getElementById('btn-manual-only')?.addEventListener('click', () => {
           void callWorker('state.toggleManualOnly')
+        })
+        document.getElementById('btn-delivery')?.addEventListener('click', () => {
+          void callWorker('state.toggleDeliveryMode')
+        })
+        document.getElementById('btn-corner')?.addEventListener('click', () => {
+          void callWorker('state.cycleOverlayPosition')
         })
         document.getElementById('btn-refresh')?.addEventListener('click', () => {
           void callWorker('state.refresh', { locale: window.orca?.locale || navigator.language })
