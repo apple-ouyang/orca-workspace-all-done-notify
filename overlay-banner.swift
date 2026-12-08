@@ -147,7 +147,7 @@ final class CloseCircleButton: NSView {
     }
 }
 
-// MARK: - Clear-All Pill Bar (Shown Below Expanded Stack for Top Corners, Above for Bottom Corners)
+// MARK: - Clear-All Pill Bar (Shown Above Expanded Stack)
 
 final class StackToolbarView: NSVisualEffectView {
     var onClearAll: (() -> Void)?
@@ -200,7 +200,8 @@ final class StackToolbarView: NSVisualEffectView {
     }
 
     func configure(count: Int, clearAllLabel: String, width: CGFloat) {
-        countLabel.stringValue = "\(count)"
+        let isZh = clearAllLabel.unicodeScalars.contains { $0.value >= 0x4E00 && $0.value <= 0x9FFF }
+        countLabel.stringValue = isZh ? "共 \(count) 条通知" : "\(count) notifications"
         clearButton.title = clearAllLabel
         clearButton.sizeToFit()
         let btnW = max(56, clearButton.frame.width + 10)
@@ -1014,20 +1015,19 @@ final class CornerStack {
             let panelHeight = contentHeight + shadowPadY * 2
 
             if position.isTop {
-                // Keep top-most card anchored at y = shadowPadY so hovering never shifts it;
-                // expand cards downward and place the Clear-All bar cleanly at the bottom.
-                var cursorY = shadowPadY
+                // Place summary count + Clear-All bar at the very top above expanded cards.
+                toolbarFrame = NSRect(
+                    x: shadowPadX,
+                    y: shadowPadY,
+                    width: BannerCardView.cardWidth,
+                    height: StackToolbarView.barHeight
+                )
+                var cursorY = shadowPadY + StackToolbarView.barHeight + stackSpacing
                 for item in fitted {
                     cardFrames[item.id] = NSRect(x: shadowPadX, y: cursorY, width: BannerCardView.cardWidth, height: item.height)
                     cardAlphas[item.id] = 1.0
                     cursorY += item.height + stackSpacing
                 }
-                toolbarFrame = NSRect(
-                    x: shadowPadX,
-                    y: cursorY,
-                    width: BannerCardView.cardWidth,
-                    height: StackToolbarView.barHeight
-                )
             } else {
                 // Bottom corner: keep newest card anchored at bottom, expand upward, toolbar at top.
                 toolbarFrame = NSRect(
