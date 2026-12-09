@@ -8,6 +8,15 @@ const execFileAsync = promisify(execFileCallback)
 const SUMMARY_MAX_LENGTH = 500
 const PS_TRUNCATION_THRESHOLD = 195
 const CLI_TIMEOUT_MS = 8_000
+const PROCESS_INSPECT_TIMEOUT_MS = 2_000
+
+const ORCHESTRATION_PROMPT_PATTERNS = [
+  /^You are working inside Orca,\s*a multi-agent IDE\.\s*Your task ID is:\s*task_/i,
+  /^────\s*From:\s*ORCA_SESSION_ID:/i
+]
+
+const AUTOMATED_CLI_ARGV_PATTERN =
+  /(?:--prompt-interactive\b|--dangerously-skip-permissions\b|--dangerously-bypass-approvals-and-sandbox\b|\bcodex\s+exec\b|\bclaude\b[^\n]*(?:\s-p\s|\s--print\b))/i
 
 const AGENT_DISPLAY_LABELS = {
   claude: 'Claude Code',
@@ -182,7 +191,7 @@ function stripRefsHeads(branch) {
   return branch.replace(/^refs\/heads\//, '').trim()
 }
 
-function classifyWorktreeAutoReason(worktree) {
+export function classifyWorktreeAutoReason(worktree) {
   if (!worktree || typeof worktree !== 'object') {
     return null
   }
@@ -219,16 +228,98 @@ function classifyWorktreeAutoReason(worktree) {
   return null
 }
 
-function classifyAgentAutoReason(agentRow, worktreeReason = null) {
+export function classifyAgentAutoReason(agentRow, worktreeReason = null) {
   if (agentRow && typeof agentRow === 'object') {
     if (
       (typeof agentRow.parentPaneKey === 'string' && agentRow.parentPaneKey.trim().length > 0) ||
-      (typeof agentRow.taskTitle === 'string' && agentRow.taskTitle.trim().length > 0)
+      (typeof agentRow.taskTitle === 'string' && agentRow.taskTitle.trim().length > 0) ||
+      (typeof agentRow.activity?.childOf === 'string' && agentRow.activity.childOf.trim().length > 0) ||
+      agentRow.activity?.foldedChild === true
     ) {
       return 'dispatched-worker'
     }
+    if (agentRow.cliCreated === true || agentRow.runtimeSessionOwned === true) {
+      return 'cli-terminal'
+    }
+    const provenanceKind =
+      typeof agentRow.creatorProvenance?.kind === 'string'
+        ? agentRow.creatorProvenance.kind.trim().toLowerCase()
+        : ''
+    if (
+      provenanceKind === 'cli' ||
+      provenanceKind === 'agent' ||
+      provenanceKind === 'automation' ||
+      provenanceKind === 'bot'
+    ) {
+      return `${provenanceKind}-terminal`
+    }
+    if (typeof agentRow.prompt === 'string') {
+      const trimmedPrompt = agentRow.prompt.trim()
+      if (ORCHESTRATION_PROMPT_PATTERNS.some((pattern) => pattern.test(trimmedPrompt))) {
+        return 'dispatched-worker'
+      }
+    }
   }
   return worktreeReason
+}
+
+function normalizePromptNeedle(prompt) {
+  if (typeof prompt !== 'string') {
+    return ''
+  }
+  const collapsed = prompt.replace(/\s+/g, ' ').trim()
+  if (collapsed.length < 12) {
+    return ''
+  }
+  return collapsed.slice(0, Math.min(collapsed.length, 48))
+}
+
+export async function detectAutomatedCliPtyRows(rows, options = {}) {
+  const candidates = (Array.isArray(rows) ? rows : []).filter(
+    (row) => row && row.hasLivePty === true && !row.autoReason && normalizePromptNeedle(row.prompt)
+  )
+  const matchedKeys = new Set()
+  if (candidates.length === 0) {
+    return matchedKeys
+  }
+  const platform = options.platform ?? process.platform
+  if (platform !== 'darwin' && platform !== 'linux') {
+    return matchedKeys
+  }
+  const execFile = options.execFile ?? execFileAsync
+  let stdout = ''
+  try {
+    // Only inspect process argv (`args=`), never environment variables.
+    const res = await execFile('/bin/ps', ['-ww', '-eo', 'args='], {
+      timeout: PROCESS_INSPECT_TIMEOUT_MS,
+      maxBuffer: 2 * 1024 * 1024
+    })
+    stdout = typeof res?.stdout === 'string' ? res.stdout : ''
+  } catch {
+    return matchedKeys
+  }
+  if (!stdout) {
+    return matchedKeys
+  }
+  const automatedLines = stdout
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter((line) => line.length > 0 && AUTOMATED_CLI_ARGV_PATTERN.test(line))
+  if (automatedLines.length === 0) {
+    return matchedKeys
+  }
+  for (const row of candidates) {
+    const needle = normalizePromptNeedle(row.prompt)
+    if (!needle) {
+      continue
+    }
+    if (automatedLines.some((line) => line.includes(needle))) {
+      if (row.paneKey) {
+        matchedKeys.add(row.paneKey)
+      }
+    }
+  }
+  return matchedKeys
 }
 
 const ACTIVE_CHILD_STATES = new Set(['working', 'running', 'blocked', 'waiting', 'in_progress'])
@@ -240,10 +331,13 @@ function isActiveChildState(state) {
 function collectActiveDescendantWorkers(seedPaneKeys, matchedRows, allAgentRows) {
   const childrenByParent = new Map()
   for (const row of allAgentRows) {
-    if (!row || typeof row.parentPaneKey !== 'string' || !row.parentPaneKey.trim()) {
+    const parentKey =
+      (typeof row?.parentPaneKey === 'string' && row.parentPaneKey.trim()) ||
+      (typeof row?.childOf === 'string' && row.childOf.trim()) ||
+      ''
+    if (!parentKey) {
       continue
     }
-    const parentKey = row.parentPaneKey.trim()
     let list = childrenByParent.get(parentKey)
     if (!list) {
       list = []
@@ -336,10 +430,12 @@ function normalizeWorktreePsRows(parsed) {
         agent,
         autoReason: classifyAgentAutoReason(agent, worktreeAutoReason)
       }))
-    // If every tracked agent in a worktree is an orchestrated child worker, treat the worktree as AI-owned even if a transient pane drops out of ps.
+    // If every tracked agent in a non-main worktree is an orchestrated child worker, treat the worktree as AI-owned even if a transient pane drops out of ps.
     const inferredWorktreeAutoReason =
       worktreeAutoReason ??
-      (classifiedAgents.length > 0 && classifiedAgents.every((entry) => entry.autoReason !== null)
+      (wt.isMainWorktree !== true &&
+      classifiedAgents.length > 0 &&
+      classifiedAgents.every((entry) => entry.autoReason !== null)
         ? classifiedAgents[0].autoReason
         : null)
     const identityKey =
@@ -351,7 +447,8 @@ function normalizeWorktreePsRows(parsed) {
       identityKey,
       repo,
       workspace,
-      autoReason: inferredWorktreeAutoReason
+      autoReason: inferredWorktreeAutoReason,
+      isWorktreeAiOwned: inferredWorktreeAutoReason !== null
     }
     if (worktreeId) {
       worktreeById.set(worktreeId, wtInfo)
@@ -369,13 +466,20 @@ function normalizeWorktreePsRows(parsed) {
         orcaSessionId: agent.orcaSessionId ?? null,
         terminalId: agent.terminalId ?? null,
         agent: agent.agentType ?? agent.agent ?? null,
-        kind: agent.kind ?? (agent.terminalId ? 'terminal' : 'chat'),
+        kind: agent.kind ?? (agent.terminalId || agent.hasLivePty ? 'terminal' : 'chat'),
+        hasLivePty: agent.hasLivePty === true,
+        prompt: typeof agent.prompt === 'string' ? agent.prompt : null,
         state: agent.state ?? null,
         children: Array.isArray(agent.children) ? agent.children : [],
         title: agent.displayName || agent.conversationName || agent.title || null,
         lastAssistantMessage: agent.lastAssistantMessage ?? null,
         updatedAt: agent.updatedAt ?? 0,
         parentPaneKey: agent.parentPaneKey ?? null,
+        childOf: typeof agent.activity?.childOf === 'string' ? agent.activity.childOf : null,
+        foldedChild: agent.activity?.foldedChild === true,
+        cliCreated: agent.cliCreated === true,
+        runtimeSessionOwned: agent.runtimeSessionOwned === true,
+        creatorProvenance: agent.creatorProvenance ?? null,
         taskTitle: agent.taskTitle ?? null,
         repo,
         workspace,
@@ -409,7 +513,9 @@ export async function fetchRichAgentContext({
   workspaceId = null,
   orca,
   execFile = execFileAsync,
-  orcaCliPath = null
+  orcaCliPath = null,
+  checkProcessArgs = true,
+  platform = process.platform
 }) {
   const cli = orcaCliPath ?? resolveOrcaCliPath()
   const paneList = Array.isArray(panes) ? panes : []
@@ -461,6 +567,33 @@ export async function fetchRichAgentContext({
     paneReasons.push({ pane, row: row ?? null, autoReason })
     if (row) {
       matched.push({ pane, row, autoReason })
+    }
+  }
+
+  // Fallback for CLI-launched automated PTY terminals (`orca terminal create --command "agy ... --prompt-interactive ..."`)
+  // created inside a manual worktree where Orca does not yet expose terminal-level cliCreated provenance.
+  if (checkProcessArgs !== false) {
+    const unresolvedPtyRows = paneReasons
+      .filter((entry) => entry.autoReason === null && entry.row?.hasLivePty === true)
+      .map((entry) => entry.row)
+    if (unresolvedPtyRows.length > 0) {
+      const automatedPtyKeys = await detectAutomatedCliPtyRows(unresolvedPtyRows, {
+        execFile,
+        platform
+      })
+      if (automatedPtyKeys.size > 0) {
+        for (const entry of paneReasons) {
+          if (entry.autoReason === null && entry.row?.paneKey && automatedPtyKeys.has(entry.row.paneKey)) {
+            entry.autoReason = 'cli-automated-pty'
+            entry.row.autoReason = 'cli-automated-pty'
+          }
+        }
+        for (const entry of matched) {
+          if (entry.autoReason === null && entry.row?.paneKey && automatedPtyKeys.has(entry.row.paneKey)) {
+            entry.autoReason = 'cli-automated-pty'
+          }
+        }
+      }
     }
   }
 
@@ -565,6 +698,7 @@ export async function fetchRichAgentContext({
     worktreeId: primary?.row?.worktreeId ?? worktreeInfo?.worktreeId ?? null,
     workspaceContext,
     isAiSpawned: allNonManual,
+    isWorktreeAiOwned: Boolean(worktreeInfo?.isWorktreeAiOwned),
     aiSpawnReason: nonManualReason,
     activeChildCount: descendants.activeChildCount,
     activeChildPaneKeys: descendants.activeChildPaneKeys,

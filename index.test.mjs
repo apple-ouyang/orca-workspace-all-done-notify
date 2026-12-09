@@ -304,7 +304,7 @@ test('cancels pending all-done notification if a follow-up turn starts during th
   controller.dispose()
 })
 
-test('alerts immediately on blocked/waiting without firing all-done prematurely', async () => {
+test('alerts on blocked/waiting after debounce without firing all-done prematurely', async () => {
   const timers = createManualTimers()
   const harness = createFakeOrca()
   const controller = createAllDoneNotifyController(harness.orca, {
@@ -332,6 +332,11 @@ test('alerts immediately on blocked/waiting without firing all-done prematurely'
     receivedAt: 1500
   })
 
+  // Debounced briefly so transient startup flickers do not spam.
+  assert.equal(harness.notifications.length, 0)
+  assert.equal(timers.size, 1)
+  await timers.flushAll()
+
   assert.equal(harness.notifications.length, 1)
   assert.match(harness.notifications[0].title, /Claude Code · Needs input/)
   assert.match(harness.notifications[0].body, /feature\/auth/)
@@ -346,6 +351,7 @@ test('alerts immediately on blocked/waiting without firing all-done prematurely'
     state: 'blocked',
     receivedAt: 1600
   })
+  await timers.flushAll()
   assert.equal(harness.notifications.length, 1)
 
   controller.dispose()
@@ -1108,7 +1114,7 @@ test('fetchRichAgentContext parses orca worktree ps --json for provenance and su
   assert.equal(bot.aiSpawnReason, 'bot-workspace')
 })
 
-test('manualOnly (default) silences AI/Bot completion notifications while still alerting when blocked', async () => {
+test('manualOnly (default) silences AI/Bot completion and blocked alerts while still alerting manual tabs', async () => {
   const timers = createManualTimers()
   const harness = createFakeOrca({
     settings: { scope: 'tab', suppressWhenFocused: false, manualOnly: true }
@@ -1191,7 +1197,7 @@ test('manualOnly (default) silences AI/Bot completion notifications while still 
   assert.equal(harness.notifications.length, 0)
   assert.equal(controller.getSnapshot().history[0]?.status, 'suppressed-ai')
 
-  // 3. AI worker gets blocked -> MUST STILL notify immediately!
+  // 3. AI worker gets blocked -> ALSO silenced by manualOnly (recorded as suppressed-ai)!
   await controller.handleAgentStatusChanged({
     workspaceId: 'ws-alpha',
     workspaceListId: 'ws-alpha',
@@ -1200,10 +1206,24 @@ test('manualOnly (default) silences AI/Bot completion notifications while still 
     state: 'blocked',
     receivedAt: 3500
   })
-  assert.equal(harness.notifications.length, 1)
-  assert.equal(harness.notifications[0].title, 'Dispatched worker · Needs input')
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 0)
+  assert.equal(controller.getSnapshot().history[0]?.status, 'suppressed-ai')
 
-  // 4. Manual tab finishes -> notifies with Tab title on the LEFT.
+  // 4. Manual tab gets blocked -> notifies after debounce!
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'manual-pane:leaf3',
+    title: 'Manual Tab',
+    state: 'blocked',
+    receivedAt: 3800
+  })
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 1)
+  assert.equal(harness.notifications[0].title, 'Manual Tab · Needs input')
+
+  // 5. Manual tab finishes -> notifies with Tab title on the LEFT.
   await controller.handleAgentStatusChanged({
     workspaceId: 'ws-alpha',
     workspaceListId: 'ws-alpha',
@@ -1224,7 +1244,7 @@ test('manualOnly (default) silences AI/Bot completion notifications while still 
   assert.equal(harness.notifications.length, 2)
   assert.equal(harness.notifications[1].title, 'Manual Tab · demo-repo / main')
 
-  // 5. Turning manualOnly OFF allows AI worker completion notifications again.
+  // 6. Turning manualOnly OFF allows AI worker completion notifications again.
   await controller.toggleManualOnly()
   await controller.handleAgentStatusChanged({
     workspaceId: 'ws-alpha',
@@ -1898,5 +1918,254 @@ test('controller detects macOS system Chinese locale before panel opens when uiL
 
   assert.equal(harness.notifications.length, 1)
   assert.match(harness.notifications[0].body, /该 Tab 下所有任务与子 Agent 已完成/)
+  controller.dispose()
+})
+
+test('cancels transient blocked startup flicker when pane transitions back to working within debounce', async () => {
+  const timers = createManualTimers()
+  const harness = createFakeOrca({
+    settings: { scope: 'tab', manualOnly: false, suppressWhenFocused: false, deliveryMode: 'orca' }
+  })
+  const controller = createAllDoneNotifyController(harness.orca, {
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchRichAgentContext: async () => null
+  })
+  await controller.refresh()
+
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    paneKey: 'tab-boot:leaf1',
+    title: 'agy',
+    state: 'blocked',
+    receivedAt: 1000
+  })
+  assert.equal(timers.size, 1)
+
+  // Pane transitions to working before debounce elapses -> no noisy "agy · Needs input".
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    paneKey: 'tab-boot:leaf1',
+    title: 'Real Tab',
+    state: 'working',
+    receivedAt: 1200
+  })
+  assert.equal(timers.size, 0)
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 0)
+
+  controller.dispose()
+})
+
+test('fetchRichAgentContext flags foldedChild, activity.childOf, terminal cliCreated, and CLI-launched automated PTYs', async () => {
+  const psPayload = {
+    ok: true,
+    result: {
+      worktrees: [
+        {
+          worktreeId: 'repo-main::/tmp/research',
+          repo: 'research',
+          displayName: 'main',
+          isMainWorktree: true,
+          agents: [
+            {
+              paneKey: 'structured-agent-session-folded:leaf1',
+              orcaSessionId: 'folded',
+              agentType: 'codex',
+              conversationName: 'Settled Blind Audit',
+              state: 'done',
+              parentPaneKey: null,
+              taskTitle: null,
+              activity: {
+                childOf: 'structured-agent-session-coord:leaf0',
+                foldedChild: true
+              }
+            },
+            {
+              paneKey: 'tab-cli-flag:leaf2',
+              agentType: 'antigravity',
+              conversationName: 'CLI Flagged Terminal',
+              state: 'done',
+              hasLivePty: true,
+              cliCreated: true,
+              parentPaneKey: null,
+              taskTitle: null
+            },
+            {
+              paneKey: 'tab-cli-pty:leaf3',
+              agentType: 'antigravity',
+              conversationName: 'W6-R2-CN-Carbon-Fix',
+              state: 'working',
+              hasLivePty: true,
+              parentPaneKey: null,
+              taskTitle: null,
+              prompt: 'Read and execute all instructions in /tmp/spec.md completely. Reply DONE when finished.'
+            },
+            {
+              paneKey: 'tab-manual-pty:leaf4',
+              agentType: 'antigravity',
+              conversationName: 'Manual Interactive Session',
+              state: 'working',
+              hasLivePty: true,
+              parentPaneKey: null,
+              taskTitle: null,
+              prompt: 'Please help me check my local git branch status'
+            }
+          ]
+        }
+      ]
+    }
+  }
+
+  const fakeExec = async (cmd, args) => {
+    if (cmd === 'orca') {
+      return { stdout: JSON.stringify(psPayload) }
+    }
+    if (cmd === '/bin/ps') {
+      return {
+        stdout: [
+          'agy --dangerously-skip-permissions --model gemini-4-carbon-medium --prompt-interactive Read and execute all instructions in /tmp/spec.md completely. Reply DONE when finished.',
+          'agy'
+        ].join('\n')
+      }
+    }
+    throw new Error(`unexpected exec: ${cmd} ${args.join(' ')}`)
+  }
+  const dummyOrca = { host: { has: () => false } }
+
+  const folded = await fetchRichAgentContext({
+    panes: [{ paneKey: 'structured-agent-session-folded:leaf1' }],
+    workspaceId: 'repo-main::/tmp/research',
+    orca: dummyOrca,
+    orcaCliPath: 'orca',
+    execFile: fakeExec
+  })
+  assert.equal(folded.isAiSpawned, true)
+  assert.equal(folded.aiSpawnReason, 'dispatched-worker')
+  assert.equal(folded.isWorktreeAiOwned, false)
+
+  const cliFlagged = await fetchRichAgentContext({
+    panes: [{ paneKey: 'tab-cli-flag:leaf2' }],
+    workspaceId: 'repo-main::/tmp/research',
+    orca: dummyOrca,
+    orcaCliPath: 'orca',
+    execFile: fakeExec
+  })
+  assert.equal(cliFlagged.isAiSpawned, true)
+  assert.equal(cliFlagged.aiSpawnReason, 'cli-terminal')
+
+  const cliPty = await fetchRichAgentContext({
+    panes: [{ paneKey: 'tab-cli-pty:leaf3' }],
+    workspaceId: 'repo-main::/tmp/research',
+    orca: dummyOrca,
+    orcaCliPath: 'orca',
+    platform: 'darwin',
+    execFile: fakeExec
+  })
+  assert.equal(cliPty.isAiSpawned, true)
+  assert.equal(cliPty.aiSpawnReason, 'cli-automated-pty')
+  assert.equal(cliPty.isWorktreeAiOwned, false)
+
+  const manualPty = await fetchRichAgentContext({
+    panes: [{ paneKey: 'tab-manual-pty:leaf4' }],
+    workspaceId: 'repo-main::/tmp/research',
+    orca: dummyOrca,
+    orcaCliPath: 'orca',
+    platform: 'darwin',
+    execFile: fakeExec
+  })
+  assert.equal(manualPty.isAiSpawned, false)
+  assert.equal(manualPty.aiSpawnReason, null)
+})
+
+test('probes CLI-launched automated PTY while working so completion stays suppressed after tab closes without poisoning manual tabs in main worktree', async () => {
+  const timers = createManualTimers()
+  let ptyAlive = true
+
+  const harness = createFakeOrca({
+    settings: {
+      scope: 'tab',
+      manualOnly: true,
+      suppressWhenFocused: false,
+      deliveryMode: 'orca'
+    }
+  })
+  const controller = createAllDoneNotifyController(harness.orca, {
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchRichAgentContext: async ({ panes }) => {
+      const pk = panes?.[0]?.paneKey
+      if (pk === 'tab-cli-pty:leaf3') {
+        if (ptyAlive) {
+          return {
+            summary: '',
+            title: 'W6-R2-CN-Carbon-Fix',
+            agent: 'antigravity',
+            kind: 'terminal',
+            paneKey: pk,
+            workspaceContext: 'research / main',
+            isAiSpawned: true,
+            isWorktreeAiOwned: false,
+            aiSpawnReason: 'cli-automated-pty',
+            activeChildCount: 0,
+            activeChildPaneKeys: [],
+            activeChildTitles: []
+          }
+        }
+        // Tab was closed right after completion so ps no longer finds the row.
+        return null
+      }
+      // Manual tab in the same main worktree, even if ps transiently fails.
+      return null
+    }
+  })
+  await controller.refresh()
+
+  // 1. Automated PTY starts working -> background probe records paneKey in knownAiPanes while alive.
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-cli-pty:leaf3',
+    title: 'W6-R2-CN-Carbon-Fix',
+    state: 'working',
+    receivedAt: 1000
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  // 2. Automated PTY finishes and is immediately closed by its coordinator.
+  ptyAlive = false
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-cli-pty:leaf3',
+    title: 'W6-R2-CN-Carbon-Fix',
+    state: 'done',
+    receivedAt: 2000
+  })
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 0)
+  assert.equal(controller.getSnapshot().history[0]?.status, 'suppressed-ai')
+
+  // 3. A manual tab in the exact same main worktree is NOT poisoned and still notifies!
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-manual:leaf9',
+    title: 'My Manual Chat',
+    state: 'working',
+    receivedAt: 3000
+  })
+  await controller.handleAgentStatusChanged({
+    workspaceId: 'ws-alpha',
+    workspaceListId: 'ws-alpha',
+    paneKey: 'tab-manual:leaf9',
+    title: 'My Manual Chat',
+    state: 'done',
+    receivedAt: 4000
+  })
+  await timers.flushAll()
+  assert.equal(harness.notifications.length, 1)
+  assert.match(harness.notifications[0].title, /My Manual Chat/)
+
   controller.dispose()
 })

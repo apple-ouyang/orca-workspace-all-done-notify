@@ -4,6 +4,7 @@ import { createDesktopNotifier } from './notifier.mjs'
 import { applyRichSummaryToNotification, fetchRichAgentContext } from './summary.mjs'
 import {
   ACTIVE_AGENT_STATES,
+  ATTENTION_AGENT_STATES,
   OVERLAY_POSITIONS,
   createWorkspaceCompletionTracker,
   formatAttentionMessage,
@@ -15,6 +16,9 @@ import {
 const execFileAsync = promisify(execFileCallback)
 const STATUS_BAR_ITEM_ID = 'all-done-pill'
 const RECONCILE_INTERVAL_MS = 15_000
+const DEFAULT_ATTENTION_DEBOUNCE_MS = 1_800
+const MAX_KNOWN_AI_PANES = 500
+const GENERIC_AGENT_TITLES = new Set(['agy', 'antigravity', 'codex', 'claude', 'pi', 'grok', 'droid', 'dsh'])
 
 function detectSystemLocaleSync() {
   const envLocale = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || ''
@@ -98,6 +102,11 @@ export function createAllDoneNotifyController(orca, options = {}) {
   const setIntervalFn = options.setInterval ?? setInterval
   const clearIntervalFn = options.clearInterval ?? clearInterval
   const fetchRichContextFn = options.fetchRichAgentContext ?? fetchRichAgentContext
+  const attentionDebounceMs =
+    typeof options.attentionDebounceMs === 'number' && Number.isFinite(options.attentionDebounceMs)
+      ? Math.max(0, options.attentionDebounceMs)
+      : DEFAULT_ATTENTION_DEBOUNCE_MS
+  const probeOnWorking = options.probeOnWorking !== false
   const tracker = createWorkspaceCompletionTracker({ now: options.now })
 
   let config = normalizeConfig()
@@ -109,9 +118,12 @@ export function createAllDoneNotifyController(orca, options = {}) {
         : detectSystemLocaleSync()
   let hostLocaleExplicit = typeof options.hostLocale === 'string' && options.hostLocale.trim().length > 0
   const pendingTimers = new Map()
+  const pendingAttentionTimers = new Map()
   const heldTargetChildren = new Map()
   const childToHeldTargets = new Map()
   const knownAiWorkspaces = new Set()
+  const knownAiPanes = new Set()
+  const probedPanes = new Set()
   let reconcileTimer = null
   let disposed = false
 
@@ -342,6 +354,130 @@ export function createAllDoneNotifyController(orca, options = {}) {
       clearTimeoutFn(timer)
     }
     pendingTimers.clear()
+  }
+
+  function cancelPendingAttention(paneKey) {
+    if (!paneKey) {
+      return
+    }
+    const timer = pendingAttentionTimers.get(paneKey)
+    if (timer !== undefined) {
+      clearTimeoutFn(timer)
+      pendingAttentionTimers.delete(paneKey)
+    }
+  }
+
+  function cancelAllPendingAttention() {
+    for (const timer of pendingAttentionTimers.values()) {
+      clearTimeoutFn(timer)
+    }
+    pendingAttentionTimers.clear()
+  }
+
+  function addKnownAiPaneKey(key) {
+    if (typeof key !== 'string' || key.trim().length === 0) {
+      return
+    }
+    if (knownAiPanes.size >= MAX_KNOWN_AI_PANES) {
+      const oldest = knownAiPanes.values().next().value
+      if (oldest !== undefined) {
+        knownAiPanes.delete(oldest)
+      }
+    }
+    knownAiPanes.add(key.trim())
+  }
+
+  function isPaneKnownAi(pane) {
+    if (!pane || typeof pane !== 'object') {
+      return false
+    }
+    if (pane.isDispatchedTask === true) {
+      return true
+    }
+    if (pane.paneKey && knownAiPanes.has(pane.paneKey)) {
+      return true
+    }
+    if (pane.sessionId && knownAiPanes.has(`session:${pane.sessionId}`)) {
+      return true
+    }
+    if (pane.terminalId && knownAiPanes.has(`terminal:${pane.terminalId}`)) {
+      return true
+    }
+    return false
+  }
+
+  function rememberAiProvenance(panes, workspaceId, rich) {
+    if (!rich?.isAiSpawned) {
+      return
+    }
+    if (Array.isArray(panes)) {
+      for (const pane of panes) {
+        if (!pane || typeof pane !== 'object') {
+          continue
+        }
+        if (pane.paneKey) {
+          addKnownAiPaneKey(pane.paneKey)
+        }
+        if (pane.sessionId) {
+          addKnownAiPaneKey(`session:${pane.sessionId}`)
+        }
+        if (pane.terminalId) {
+          addKnownAiPaneKey(`terminal:${pane.terminalId}`)
+        }
+      }
+    }
+    if (rich.paneKey) {
+      addKnownAiPaneKey(rich.paneKey)
+    }
+    if (rich.orcaSessionId) {
+      addKnownAiPaneKey(`session:${rich.orcaSessionId}`)
+    }
+    if (rich.terminalId) {
+      addKnownAiPaneKey(`terminal:${rich.terminalId}`)
+    }
+    if (rich.isWorktreeAiOwned === true && workspaceId) {
+      knownAiWorkspaces.add(workspaceId)
+    }
+  }
+
+  function probePaneProvenanceIfNeeded(payload, workspaceId) {
+    if (!probeOnWorking || !config.manualOnly || disposed) {
+      return
+    }
+    const paneKey = payload?.paneKey
+    if (typeof paneKey !== 'string' || !paneKey || probedPanes.has(paneKey)) {
+      return
+    }
+    if (knownAiPanes.has(paneKey) || (workspaceId && knownAiWorkspaces.has(workspaceId))) {
+      return
+    }
+    if (probedPanes.size >= MAX_KNOWN_AI_PANES) {
+      const oldest = probedPanes.values().next().value
+      if (oldest !== undefined) {
+        probedPanes.delete(oldest)
+      }
+    }
+    probedPanes.add(paneKey)
+    const ws = workspaceId ? tracker.getWorkspace(workspaceId) : null
+    const livePane = ws?.panes?.get(paneKey) ?? {
+      paneKey,
+      terminalId: payload.terminalId ?? null,
+      sessionId: payload.sessionId ?? null
+    }
+    void Promise.resolve()
+      .then(() =>
+        fetchRichContextFn({
+          panes: [livePane],
+          workspaceId,
+          orca
+        })
+      )
+      .then((rich) => {
+        if (!disposed && rich) {
+          rememberAiProvenance([livePane], workspaceId, rich)
+        }
+      })
+      .catch(() => {})
   }
 
   async function syncCatalogAndAgents(targetWorkspaceId = null) {
@@ -652,17 +788,15 @@ export function createAllDoneNotifyController(orca, options = {}) {
       await pushUiState()
       return
     }
-    const allDispatchedLocally =
+    const allKnownAiLocally =
       Array.isArray(batch.panes) &&
       batch.panes.length > 0 &&
-      batch.panes.every((pane) => pane.isDispatchedTask === true)
-    if (rich?.isAiSpawned === true && batch.workspaceId) {
-      knownAiWorkspaces.add(batch.workspaceId)
-    }
+      batch.panes.every((pane) => isPaneKnownAi(pane))
+    rememberAiProvenance(batch.panes, batch.workspaceId, rich)
     const suppressedByManualOnly =
       config.manualOnly &&
       (rich?.isAiSpawned === true ||
-        allDispatchedLocally ||
+        allKnownAiLocally ||
         (rich === null && batch.workspaceId && knownAiWorkspaces.has(batch.workspaceId)))
     const content = applyRichSummaryToNotification({
       baseTitle: batch.title,
@@ -718,6 +852,104 @@ export function createAllDoneNotifyController(orca, options = {}) {
     pendingTimers.set(targetKey, timer)
   }
 
+  async function flushAttention(effect) {
+    if (effect.paneKey) {
+      pendingAttentionTimers.delete(effect.paneKey)
+    }
+    if (disposed) {
+      return
+    }
+    const ws = effect.workspaceId ? tracker.getWorkspace(effect.workspaceId) : null
+    const livePane = effect.paneKey ? ws?.panes?.get(effect.paneKey) ?? null : null
+    // Drop transient blocked/waiting flickers if the pane already resumed working or finished.
+    if (livePane && !ATTENTION_AGENT_STATES.has(livePane.state)) {
+      await pushUiState()
+      return
+    }
+    const paneSnapshot = livePane ?? {
+      paneKey: effect.paneKey ?? null,
+      terminalId: effect.terminalId ?? null,
+      sessionId: effect.sessionId ?? null,
+      title: effect.paneTitle ?? null,
+      isDispatchedTask: false
+    }
+    let rich = null
+    let suppressedByManualOnly = false
+    if (config.manualOnly && !config.paused) {
+      const knownAiBeforeFetch =
+        isPaneKnownAi(paneSnapshot) ||
+        Boolean(effect.workspaceId && knownAiWorkspaces.has(effect.workspaceId))
+      if (knownAiBeforeFetch) {
+        suppressedByManualOnly = true
+      } else {
+        try {
+          rich = await fetchRichContextFn({
+            panes: [paneSnapshot],
+            workspaceId: effect.workspaceId,
+            orca
+          })
+        } catch {
+          rich = null
+        }
+        rememberAiProvenance([paneSnapshot], effect.workspaceId, rich)
+        suppressedByManualOnly =
+          rich?.isAiSpawned === true ||
+          isPaneKnownAi(paneSnapshot) ||
+          (rich === null && Boolean(effect.workspaceId && knownAiWorkspaces.has(effect.workspaceId)))
+      }
+    }
+    const rawPaneTitle = (effect.paneTitle || livePane?.title || '').trim()
+    const resolvedPaneTitle =
+      rich?.title && (!rawPaneTitle || GENERIC_AGENT_TITLES.has(rawPaneTitle.toLowerCase()))
+        ? rich.title
+        : rawPaneTitle || rich?.title || null
+    const msg = formatAttentionMessage({
+      workspaceName: rich?.workspaceContext || effect.workspaceName,
+      paneTitle: resolvedPaneTitle,
+      state: livePane?.state ?? effect.state,
+      isZh: isZh()
+    })
+    await deliverNotification({
+      kind: 'attention',
+      workspaceId: effect.workspaceId,
+      worktreeId: rich?.worktreeId ?? null,
+      workspaceName: rich?.workspaceContext || effect.workspaceName,
+      terminalId: rich?.terminalId ?? effect.terminalId ?? null,
+      sessionId: rich?.orcaSessionId ?? effect.sessionId ?? null,
+      paneKey: effect.paneKey ?? null,
+      paneTitle: resolvedPaneTitle,
+      surfaceKind: rich?.kind ?? (effect.terminalId ? 'terminal' : null),
+      groupId: `${effect.targetKey ?? effect.workspaceId}:attention`,
+      title: msg.title,
+      body: msg.body,
+      suppressed: suppressedByManualOnly,
+      suppressStatus: 'suppressed-ai'
+    })
+  }
+
+  function scheduleAttention(effect) {
+    if (effect.paneKey) {
+      cancelPendingAttention(effect.paneKey)
+    }
+    if (attentionDebounceMs <= 0) {
+      return flushAttention(effect)
+    }
+    const timer = setTimeoutFn(() => {
+      return flushAttention(effect).catch((error) => {
+        orca.log?.(
+          `[workspace-all-done-notify] attention flush failed: ${error?.message ?? String(error)}`
+        )
+      })
+    }, attentionDebounceMs)
+    if (timer && typeof timer.unref === 'function') {
+      timer.unref()
+    }
+    if (effect.paneKey) {
+      pendingAttentionTimers.set(effect.paneKey, timer)
+    }
+    return Promise.resolve()
+  }
+
   async function handleAgentStatusChanged(payload) {
     if (disposed) {
       return
@@ -726,7 +958,11 @@ export function createAllDoneNotifyController(orca, options = {}) {
     const targetKey = effect.targetKey ?? effect.workspaceId
     if (effect.action === 'cancel-pending') {
       cancelPending(targetKey)
+      cancelPendingAttention(payload?.paneKey)
       clearHeldTarget(targetKey)
+      if (payload?.state === 'working') {
+        probePaneProvenanceIfNeeded(payload, effect.workspaceId)
+      }
       await pushUiState()
       return
     }
@@ -735,28 +971,12 @@ export function createAllDoneNotifyController(orca, options = {}) {
       cancelPending(effect.workspaceId)
       cancelPending('__global__')
       clearHeldTarget(targetKey)
-      const msg = formatAttentionMessage({
-        workspaceName: effect.workspaceName,
-        paneTitle: effect.paneTitle,
-        state: effect.state,
-        isZh: isZh()
-      })
-      await deliverNotification({
-        kind: 'attention',
-        workspaceId: effect.workspaceId,
-        workspaceName: effect.workspaceName,
-        terminalId: effect.terminalId ?? null,
-        sessionId: effect.sessionId ?? null,
-        paneKey: effect.paneKey ?? null,
-        paneTitle: effect.paneTitle ?? null,
-        groupId: `${targetKey}:attention`,
-        title: msg.title,
-        body: msg.body,
-        suppressed: false
-      })
+      await scheduleAttention(effect)
+      await pushUiState()
       return
     }
     if (payload?.state === 'done' && typeof payload.paneKey === 'string') {
+      cancelPendingAttention(payload.paneKey)
       const waitingParents = childToHeldTargets.get(payload.paneKey)
       if (waitingParents && waitingParents.size > 0) {
         for (const parentTargetKey of [...waitingParents]) {
@@ -783,6 +1003,13 @@ export function createAllDoneNotifyController(orca, options = {}) {
   async function handleWorkspaceRemoved(payload) {
     if (disposed) {
       return
+    }
+    const rawId = payload?.workspaceId ?? payload?.worktreeId ?? payload?.workspaceListId ?? null
+    const existingWs = rawId ? tracker.getWorkspace(rawId) : null
+    if (existingWs) {
+      for (const paneKey of existingWs.panes.keys()) {
+        cancelPendingAttention(paneKey)
+      }
     }
     const removedId = tracker.removeWorkspace(payload)
     if (removedId) {
@@ -920,6 +1147,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
   function dispose() {
     disposed = true
     cancelAllPending()
+    cancelAllPendingAttention()
     heldTargetChildren.clear()
     childToHeldTargets.clear()
     notifier.dispose()

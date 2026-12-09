@@ -5,7 +5,7 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 ## Features
 
 - **Per-tab all-done batching (default)** — Tracks every split pane, in-process subagent, and orchestrated child/descendant worker (`parentPaneKey` across tabs or worktrees) inside each tab independently: Tab 1 waits until all of its child workers also finish before notifying, without being blocked by unrelated Tab 2.
-- **Manual-only completion filter (default on)** — Silences completion alerts from AI-dispatched orchestration workers, CLI/automation-created worktrees, and Bot workspaces, while still alerting immediately if any of them gets `blocked` or `waiting` for approval.
+- **Manual-only filter (default on)** — Silences both completion and blocked/waiting alerts from AI-dispatched orchestration workers (including settled `foldedChild` / `activity.childOf` panes), CLI/automation-created worktrees, CLI-launched automated terminals, and Bot workspaces.
 - **Optional workspace & global modes** — Switch `Completion scope` to `Per workspace` or `All workspaces (global)` if you want broader aggregation.
 - **Settle grace period** — Configurable 0–30 second grace window (default 3 s) cancels the pending notification if a follow-up turn or subagent starts immediately.
 - **Immediate input alerts** — Still notifies right away when any agent enters `blocked` or `waiting` for approval/input, so a workspace never stalls silently.
@@ -30,7 +30,7 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 | `uiLanguage` | `auto` | Panel and notification language (`auto`, `en`, `zh-CN`). |
 | `scope` | `tab` | `tab` notifies per tab (all split panes + subagents in that tab); `workspace` waits per workspace; `global` waits for all workspaces. |
 | `settleDelaySeconds` | `3` | Grace window (0–30 s) before sending the batched completion alert. |
-| `manualOnly` | `true` | Skip completion alerts for AI-dispatched workers, CLI/automation worktrees, and Bot workspaces (blocked/waiting alerts still fire). |
+| `manualOnly` | `true` | Skip both completion and blocked/waiting alerts for AI-dispatched workers, CLI/automation worktrees, CLI-launched automated terminals, and Bot workspaces. |
 | `notifyOnAttention` | `true` | Immediately notify when an agent is `blocked` or `waiting` for input. |
 | `suppressWhenFocused` | `true` | Skip completion alerts for the currently focused workspace. |
 | `deliveryMode` | `overlay` | `overlay` renders a non-activating macOS floating banner in a custom corner (with automatic fallback to `terminal-notifier` / Orca built-in); `auto` uses clickable macOS system notifications via `terminal-notifier` with fallback; `orca` always uses Orca built-in `notifications.show`. |
